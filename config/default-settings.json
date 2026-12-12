@@ -1,0 +1,15 @@
+{
+  "product": "AMURAN Monitor",
+  "version": "2.0.0",
+  "developer": "BK",
+  "default_relay_url": "ws://127.0.0.1:8443",
+  "default_master_port": 8080,
+  "default_agent_lan_port": 12100,
+  "security": {
+    "rsa_bits": 4096,
+    "challenge_bytes": 128,
+    "e2ee": "ECDH-P256-AES-256-GCM",
+    "fail_closed": true,
+    "anti_replay": true
+  }
+}

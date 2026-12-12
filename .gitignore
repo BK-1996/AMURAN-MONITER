@@ -1,0 +1,22 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+
+# Local runtime state & private keys (NEVER commit private keys!)
+.amuran-monitor/
+.veyon-clone/
+*.veyonauth
+*.pem
+agent-config.json
+master-config.json
+
+# Embedded payload binaries (rebuilt from source / releases/ holds downloadable binaries)
+core/cmd/amuran-setup/payload/bin/*.exe
+core/cmd/amuran-setup/payload/*.exe
+core/cmd/amuran-setup/payload/SHA256SUMS.txt
+
+# Local working app directory (populated by running releases/AMURAN-Monitor-Setup.exe)
+dist/

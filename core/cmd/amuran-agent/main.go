@@ -1,0 +1,1144 @@
+package main
+
+import (
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/user"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"amuran-monitor/pkg/crypto"
+	"amuran-monitor/pkg/protocol"
+	"amuran-monitor/pkg/win32"
+	"amuran-monitor/pkg/ws"
+)
+
+type AgentConfig struct {
+	AgentID           string                    `json:"agent_id"`
+	KeyName           string                    `json:"key_name"`
+	Fingerprint       string                    `json:"fingerprint"`
+	RoomID            string                    `json:"room_id"`
+	AuthorizedMasters []crypto.AuthorizedMaster `json:"authorized_masters"`
+	RelayURL          string                    `json:"relay_url"`
+	Location          string                    `json:"location"`
+	ListenAddr        string                    `json:"listen_addr"`
+	ReadOnly          bool                      `json:"read_only,omitempty"`
+}
+
+func configPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "agent-config.json"
+	}
+	return filepath.Join(home, ".amuran-monitor", "agent-config.json")
+}
+
+func loadConfig() AgentConfig {
+	cfg := AgentConfig{
+		Location:   "Classroom",
+		ListenAddr: ":12100",
+	}
+	if b, err := os.ReadFile(configPath()); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+	if cfg.AgentID == "" {
+		var rnd [6]byte
+		_, _ = rand.Read(rnd[:])
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "pc"
+		}
+		cfg.AgentID = strings.ToLower(host) + "-" + hex.EncodeToString(rnd[:])
+	}
+	return cfg
+}
+
+func saveConfig(cfg AgentConfig) error {
+	p := configPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, b, 0600)
+}
+
+func detectNetwork() (localIP, tailscaleIP, mac string) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1", "", ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP.To4() == nil {
+				continue
+			}
+			ipStr := ipNet.IP.String()
+			if ip4 := ipNet.IP.To4(); ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+				if tailscaleIP == "" {
+					tailscaleIP = ipStr
+				}
+				continue
+			}
+			if localIP == "" {
+				localIP = ipStr
+				if len(iface.HardwareAddr) > 0 {
+					mac = iface.HardwareAddr.String()
+				}
+			}
+		}
+	}
+	if localIP == "" {
+		localIP = "127.0.0.1"
+	}
+	return
+}
+
+type authMasterKey struct {
+	KeyName     string
+	Role        string
+	Fingerprint string
+	PubKey      *rsa.PublicKey
+}
+
+type pendingAuth struct {
+	Challenge    []byte
+	ECDHPriv     *ecdh.PrivateKey
+	AgentECDHPub string
+	ExpiresAt    time.Time
+}
+
+type masterSession struct {
+	SessionID   string
+	MasterID    string
+	KeyName     string
+	Role        string
+	Fingerprint string
+	AEAD        cipher.AEAD
+	SendSeq     uint64
+	RecvSeq     uint64
+	HighFPS     bool
+	Conn        *ws.Conn
+}
+
+type agentRuntime struct {
+	cfg        AgentConfig
+	ks         *crypto.KeyStore
+	mu         sync.RWMutex
+	locked     bool
+	demoActive bool
+	authKeys   map[string]authMasterKey
+	pending    map[string]pendingAuth
+	sessions   map[string]*masterSession
+	failCount  map[string]int
+	lockUntil  map[string]time.Time
+
+	demoMu    sync.Mutex
+	demoConns map[*ws.Conn]bool
+	lastDemo  *protocol.DemoFrame
+	relayTrig chan struct{}
+}
+
+func newAgentRuntime(cfg AgentConfig, ks *crypto.KeyStore) *agentRuntime {
+	rt := &agentRuntime{
+		cfg:       cfg,
+		ks:        ks,
+		authKeys:  make(map[string]authMasterKey),
+		pending:   make(map[string]pendingAuth),
+		sessions:  make(map[string]*masterSession),
+		failCount: make(map[string]int),
+		lockUntil: make(map[string]time.Time),
+		demoConns: make(map[*ws.Conn]bool),
+		relayTrig: make(chan struct{}, 4),
+	}
+	rt.reloadAuthorizedKeys()
+	return rt
+}
+
+func (a *agentRuntime) applyOnboardingDoc(data []byte) error {
+	doc, err := crypto.ParseOnboardingDocument(data)
+	if err != nil {
+		return err
+	}
+	info, err := a.ks.ImportPEM(doc.KeyName, []byte(doc.PublicKeyPEM), true)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.cfg.KeyName = doc.KeyName
+	a.cfg.Fingerprint = info.Fingerprint
+	a.cfg.RoomID = doc.RoomID
+	a.cfg.AuthorizedMasters = doc.AuthorizedMasters
+	for _, am := range doc.AuthorizedMasters {
+		_, _ = a.ks.ImportPEM(am.KeyName, []byte(am.PublicKeyPEM), true)
+	}
+	if doc.RelayURL != "" {
+		a.cfg.RelayURL = doc.RelayURL
+	}
+	if doc.Location != "" {
+		a.cfg.Location = doc.Location
+	}
+	cfgCopy := a.cfg
+	a.mu.Unlock()
+	_ = saveConfig(cfgCopy)
+	a.reloadAuthorizedKeys()
+	select {
+	case a.relayTrig <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (a *agentRuntime) reloadAuthorizedKeys() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.authKeys = make(map[string]authMasterKey)
+	for _, m := range a.cfg.AuthorizedMasters {
+		if pub, err := crypto.ParsePublicKeyPEM([]byte(m.PublicKeyPEM)); err == nil {
+			fp := crypto.PublicKeyFingerprint(pub)
+			role := m.Role
+			if role == "" {
+				role = "primary_master"
+			}
+			a.authKeys[fp] = authMasterKey{
+				KeyName:     m.KeyName,
+				Role:        role,
+				Fingerprint: fp,
+				PubKey:      pub,
+			}
+		}
+	}
+	if a.cfg.KeyName != "" {
+		if pub, err := a.ks.LoadPublicKey(a.cfg.KeyName); err == nil {
+			fp := crypto.PublicKeyFingerprint(pub)
+			if _, exists := a.authKeys[fp]; !exists {
+				a.authKeys[fp] = authMasterKey{
+					KeyName:     a.cfg.KeyName,
+					Role:        "primary_master",
+					Fingerprint: fp,
+					PubKey:      pub,
+				}
+			}
+		}
+	}
+}
+
+func (a *agentRuntime) roomID() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.cfg.RoomID != "" {
+		return a.cfg.RoomID
+	}
+	return a.cfg.Fingerprint
+}
+
+func (a *agentRuntime) info(mode string) protocol.AgentInfo {
+	host, _ := os.Hostname()
+	uname := os.Getenv("USERNAME")
+	if uname == "" {
+		if u, err := user.Current(); err == nil {
+			uname = u.Username
+		}
+	}
+	localIP, tsIP, mac := detectNetwork()
+	w, h := win32.ScreenSize()
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	var active []protocol.ActiveMasterInfo
+	for _, s := range a.sessions {
+		active = append(active, protocol.ActiveMasterInfo{
+			MasterID:    s.MasterID,
+			KeyName:     s.KeyName,
+			Role:        s.Role,
+			Fingerprint: s.Fingerprint,
+		})
+	}
+	return protocol.AgentInfo{
+		ID:              a.cfg.AgentID,
+		Hostname:        host,
+		Username:        uname,
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		LocalIP:         localIP,
+		TailscaleIP:     tsIP,
+		MAC:             mac,
+		KeyName:         a.cfg.KeyName,
+		KeyFingerprint:  a.cfg.Fingerprint,
+		Location:        a.cfg.Location,
+		ConnectionMode:  mode,
+		ScreenWidth:     w,
+		ScreenHeight:    h,
+		Locked:          a.locked,
+		DemoActive:      a.demoActive,
+		E2EEActive:      true,
+		ReadOnly:        a.cfg.ReadOnly,
+		AuthorizedCount: len(a.authKeys),
+		ActiveMasters:   active,
+		Online:          true,
+		LastSeen:        time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
+	defer func() {
+		a.mu.Lock()
+		for sid, s := range a.sessions {
+			if s.Conn == conn {
+				delete(a.sessions, sid)
+			}
+		}
+		a.mu.Unlock()
+		_ = conn.Close()
+	}()
+
+	room := a.roomID()
+	announce := func() {
+		b, _ := protocol.MakeEnvelope("register", a.cfg.AgentID, "", room, a.info(mode))
+		_ = conn.WriteText(b)
+	}
+	announce()
+
+	sendChallenge := func(masterID string) {
+		if masterID == "" {
+			return
+		}
+		a.mu.Lock()
+		if until, ok := a.lockUntil[masterID]; ok && time.Now().Before(until) {
+			a.mu.Unlock()
+			res, _ := protocol.MakeEnvelope("auth_result", a.cfg.AgentID, masterID, room, protocol.AuthResult{
+				OK:      false,
+				Message: "rate limited after failed auth attempts",
+			})
+			_ = conn.WriteText(res)
+			return
+		}
+		a.mu.Unlock()
+
+		ch, err := crypto.GenerateChallenge()
+		if err != nil {
+			return
+		}
+		ecdhPriv, ecdhPub, err := crypto.GenerateECDHKey()
+		if err != nil {
+			return
+		}
+		var cidBytes [8]byte
+		_, _ = rand.Read(cidBytes[:])
+		cid := hex.EncodeToString(cidBytes[:])
+
+		a.mu.Lock()
+		a.pending[cid] = pendingAuth{
+			Challenge:    ch,
+			ECDHPriv:     ecdhPriv,
+			AgentECDHPub: ecdhPub,
+			ExpiresAt:    time.Now().Add(30 * time.Second),
+		}
+		a.mu.Unlock()
+
+		msg, _ := protocol.MakeEnvelope("auth_challenge", a.cfg.AgentID, masterID, room, protocol.AuthChallenge{
+			ChallengeID:  cid,
+			KeyName:      a.cfg.KeyName,
+			Challenge:    base64.StdEncoding.EncodeToString(ch),
+			AgentECDHPub: ecdhPub,
+		})
+		_ = conn.WriteText(msg)
+	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+
+	// Per-session E2EE screen streaming, ping keepalive & heartbeat loop
+	go func() {
+		lastFrame := time.Time{}
+		lastBeat := time.Time{}
+		lastPing := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(120 * time.Millisecond):
+				now := time.Now()
+				if now.Sub(lastPing) >= 10*time.Second {
+					lastPing = now
+					if err := conn.WritePing(); err != nil {
+						return
+					}
+				}
+				if now.Sub(lastBeat) >= 5*time.Second {
+					lastBeat = now
+					b, _ := protocol.MakeEnvelope("heartbeat", a.cfg.AgentID, "", room, a.info(mode))
+					if err := conn.WriteText(b); err != nil {
+						return
+					}
+				}
+
+				a.mu.RLock()
+				var targets []*masterSession
+				anyHighFPS := false
+				for _, s := range a.sessions {
+					if s.Conn == conn {
+						targets = append(targets, s)
+						if s.HighFPS {
+							anyHighFPS = true
+						}
+					}
+				}
+				a.mu.RUnlock()
+
+				if len(targets) == 0 {
+					continue // FAIL-CLOSED
+				}
+
+				interval := 1500 * time.Millisecond
+				quality := 45
+				if anyHighFPS {
+					interval = 140 * time.Millisecond
+					quality = 68
+				}
+				if now.Sub(lastFrame) >= interval {
+					lastFrame = now
+					jpegBytes, w, h, err := win32.CaptureScreenJPEG(quality)
+					if err == nil && len(jpegBytes) > 0 {
+						frameJSON, _ := json.Marshal(protocol.ScreenFrame{
+							AgentID:   a.cfg.AgentID,
+							Width:     w,
+							Height:    h,
+							Format:    "jpeg",
+							DataB64:   base64.StdEncoding.EncodeToString(jpegBytes),
+							Timestamp: now.UnixMilli(),
+						})
+						for _, s := range targets {
+							a.sendEncrypted(s, "frame", frameJSON)
+						}
+					}
+				}
+			}
+		}
+	}()
+
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var env protocol.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			continue
+		}
+
+		switch env.Type {
+		case "announce_request":
+			announce()
+
+		case "auth_request":
+			sendChallenge(env.From)
+
+		case "auth_response":
+			var resp protocol.AuthResponse
+			if err := json.Unmarshal(env.Payload, &resp); err != nil {
+				continue
+			}
+			a.mu.Lock()
+			pend, hasPend := a.pending[resp.ChallengeID]
+			delete(a.pending, resp.ChallengeID)
+			keyCount := len(a.authKeys)
+			mk, keyKnown := a.authKeys[resp.Fingerprint]
+			if !keyKnown && resp.KeyName != "" {
+				for _, candidate := range a.authKeys {
+					if candidate.KeyName == resp.KeyName {
+						mk = candidate
+						keyKnown = true
+						break
+					}
+				}
+			}
+			a.mu.Unlock()
+
+			failAuth := func(reason string) {
+				a.mu.Lock()
+				a.failCount[env.From]++
+				if a.failCount[env.From] >= 3 {
+					a.lockUntil[env.From] = time.Now().Add(60 * time.Second)
+					a.failCount[env.From] = 0
+				}
+				a.mu.Unlock()
+				res, _ := protocol.MakeEnvelope("auth_result", a.cfg.AgentID, env.From, room, protocol.AuthResult{
+					ChallengeID: resp.ChallengeID,
+					OK:          false,
+					Message:     reason,
+				})
+				_ = conn.WriteText(res)
+			}
+
+			if keyCount == 0 {
+				failAuth("fail-closed: no authorized master public keys installed")
+				continue
+			}
+			if !hasPend || time.Now().After(pend.ExpiresAt) || len(pend.Challenge) != crypto.VeyonChallengeSize {
+				failAuth("expired or missing 128-byte challenge")
+				continue
+			}
+			if !keyKnown {
+				failAuth("unrecognized master public key fingerprint")
+				continue
+			}
+			transcript := crypto.BuildAuthTranscript(pend.Challenge, pend.AgentECDHPub, resp.MasterECDHPub, env.From)
+			if err := crypto.VerifyChallenge(mk.PubKey, transcript, resp.Signature); err != nil {
+				failAuth("RSA-4096 signature verification failed")
+				continue
+			}
+			aead, err := crypto.DeriveAESGCMKey(pend.ECDHPriv, resp.MasterECDHPub, pend.Challenge)
+			if err != nil {
+				failAuth("ECDH key exchange failed")
+				continue
+			}
+
+			var sidRaw [16]byte
+			_, _ = rand.Read(sidRaw[:])
+			sid := hex.EncodeToString(sidRaw[:])
+
+			a.mu.Lock()
+			a.failCount[env.From] = 0
+			for oldSID, oldSess := range a.sessions {
+				if oldSess.MasterID == env.From {
+					delete(a.sessions, oldSID)
+				}
+			}
+			a.sessions[sid] = &masterSession{
+				SessionID:   sid,
+				MasterID:    env.From,
+				KeyName:     mk.KeyName,
+				Role:        mk.Role,
+				Fingerprint: mk.Fingerprint,
+				AEAD:        aead,
+				Conn:        conn,
+			}
+			a.mu.Unlock()
+
+			log.Printf("[amuran-agent] authenticated %s (%s, key=%s, E2EE AES-256-GCM)", env.From, mk.Role, mk.KeyName)
+			res, _ := protocol.MakeEnvelope("auth_result", a.cfg.AgentID, env.From, room, protocol.AuthResult{
+				ChallengeID: resp.ChallengeID,
+				OK:          true,
+				Role:        mk.Role,
+				SessionID:   sid,
+			})
+			_ = conn.WriteText(res)
+			announce()
+
+		case "encrypted":
+			var pkt protocol.EncryptedPacket
+			if err := json.Unmarshal(env.Payload, &pkt); err != nil {
+				continue
+			}
+			a.mu.Lock()
+			sess, ok := a.sessions[pkt.SessionID]
+			if !ok || sess.Conn != conn || pkt.Seq <= sess.RecvSeq {
+				a.mu.Unlock()
+				continue
+			}
+			plain, err := crypto.OpenMessage(sess.AEAD, 1, pkt.Seq, pkt.CiphertextB64)
+			if err != nil {
+				a.mu.Unlock()
+				continue
+			}
+			sess.RecvSeq = pkt.Seq
+			a.mu.Unlock()
+
+			switch pkt.InnerType {
+			case "feature":
+				var cmd protocol.FeatureCommand
+				if err := json.Unmarshal(plain, &cmd); err == nil {
+					a.executeFeature(sess, cmd)
+				}
+			case "input":
+				if a.cfg.ReadOnly {
+					continue
+				}
+				var ev protocol.InputEvent
+				if err := json.Unmarshal(plain, &ev); err == nil {
+					handleInput(ev)
+				}
+			case "demo_frame":
+				var df protocol.DemoFrame
+				if err := json.Unmarshal(plain, &df); err == nil {
+					a.broadcastDemoFrame(&df)
+				}
+			}
+		}
+	}
+}
+
+func (a *agentRuntime) broadcastDemoFrame(df *protocol.DemoFrame) {
+	b, _ := json.Marshal(map[string]interface{}{"type": "demo_frame", "payload": df})
+	a.demoMu.Lock()
+	a.lastDemo = df
+	var dead []*ws.Conn
+	for c := range a.demoConns {
+		if err := c.WriteText(b); err != nil {
+			dead = append(dead, c)
+		}
+	}
+	for _, c := range dead {
+		delete(a.demoConns, c)
+		_ = c.Close()
+	}
+	a.demoMu.Unlock()
+}
+
+func (a *agentRuntime) sendEncrypted(s *masterSession, innerType string, plaintext []byte) {
+	a.mu.Lock()
+	s.SendSeq++
+	seq := s.SendSeq
+	a.mu.Unlock()
+	ct, err := crypto.SealMessage(s.AEAD, 2, seq, plaintext)
+	if err != nil {
+		return
+	}
+	b, _ := protocol.MakeEnvelope("encrypted", a.cfg.AgentID, s.MasterID, a.roomID(), protocol.EncryptedPacket{
+		SessionID:     s.SessionID,
+		Seq:           seq,
+		InnerType:     innerType,
+		CiphertextB64: ct,
+	})
+	_ = s.Conn.WriteText(b)
+}
+
+var blockedUploadExts = map[string]bool{
+	".exe": true, ".bat": true, ".cmd": true, ".ps1": true,
+	".vbs": true, ".js": true, ".scr": true, ".msi": true,
+	".dll": true, ".com": true, ".hta": true, ".reg": true,
+}
+
+func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureCommand) {
+	switch cmd.FeatureUID {
+	case protocol.FeatureRemoteView, protocol.FeatureRemoteControl:
+		a.mu.Lock()
+		s.HighFPS = (cmd.Action == "start")
+		a.mu.Unlock()
+
+	case protocol.FeatureScreenLock:
+		if cmd.Action == "start" {
+			_ = win32.LockScreen()
+			a.mu.Lock()
+			a.locked = true
+			a.mu.Unlock()
+		} else {
+			a.mu.Lock()
+			a.locked = false
+			a.mu.Unlock()
+		}
+
+	case protocol.FeatureDemo, protocol.FeatureShareOwnScreenFullScreen, protocol.FeatureShareOwnScreenWindow:
+		active := (cmd.Action == "start")
+		a.mu.Lock()
+		wasActive := a.demoActive
+		a.demoActive = active
+		a.mu.Unlock()
+		if active && !wasActive {
+			port := listenPort(a.cfg.ListenAddr)
+			_ = win32.OpenURL(fmt.Sprintf("http://127.0.0.1:%d/demo", port))
+		} else if !active {
+			b, _ := json.Marshal(map[string]interface{}{"type": "demo_end"})
+			a.demoMu.Lock()
+			a.lastDemo = nil
+			for c := range a.demoConns {
+				_ = c.WriteText(b)
+			}
+			a.demoMu.Unlock()
+		}
+
+	case protocol.FeatureTextMessage:
+		if msg, ok := cmd.Arguments["message"].(string); ok && msg != "" {
+			win32.ShowTextMessage("AMURAN Monitor ("+s.KeyName+")", msg)
+		}
+
+	case protocol.FeatureIdentifyUser:
+		info := a.info("local")
+		win32.ShowTextMessage("AMURAN Monitor — Identify User", fmt.Sprintf("PC: %s\nUser: %s\nLocation: %s", info.Hostname, info.Username, info.Location))
+
+	case protocol.FeatureStartApp:
+		if a.cfg.ReadOnly {
+			return
+		}
+		if appCmd, ok := cmd.Arguments["command"].(string); ok && appCmd != "" {
+			log.Printf("[audit] StartApp by %s (%s): %s", s.MasterID, s.Role, appCmd)
+			_ = win32.StartApp(appCmd)
+		}
+
+	case protocol.FeatureOpenWebsite:
+		if urlStr, ok := cmd.Arguments["url"].(string); ok && (strings.HasPrefix(urlStr, "https://") || strings.HasPrefix(urlStr, "http://")) {
+			_ = win32.OpenURL(urlStr)
+		}
+
+	case protocol.FeatureDistributeFiles:
+		fname, _ := cmd.Arguments["filename"].(string)
+		dataB64, _ := cmd.Arguments["data_b64"].(string)
+		if fname != "" && dataB64 != "" {
+			safeName := filepath.Base(fname)
+			ext := strings.ToLower(filepath.Ext(safeName))
+			if blockedUploadExts[ext] {
+				log.Printf("[security] blocked executable file drop %q from %s", safeName, s.MasterID)
+				return
+			}
+			if raw, err := base64.StdEncoding.DecodeString(dataB64); err == nil && len(raw) <= 25*1024*1024 {
+				home, _ := os.UserHomeDir()
+				dir := filepath.Join(home, "Desktop", "AMURAN_Files")
+				_ = os.MkdirAll(dir, 0755)
+				_ = os.WriteFile(filepath.Join(dir, safeName), raw, 0644)
+			}
+		}
+
+	case protocol.FeatureFileCollect:
+		home, _ := os.UserHomeDir()
+		dir := filepath.Join(home, "Desktop", "AMURAN_Files")
+		reqName, _ := cmd.Arguments["filename"].(string)
+		var targetPath string
+		if reqName != "" {
+			targetPath = filepath.Join(dir, filepath.Base(reqName))
+		} else if entries, err := os.ReadDir(dir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					targetPath = filepath.Join(dir, e.Name())
+					break
+				}
+			}
+		}
+		if targetPath != "" {
+			if raw, err := os.ReadFile(targetPath); err == nil && len(raw) <= 25*1024*1024 {
+				b, _ := json.Marshal(protocol.CollectedFile{
+					AgentID:  a.cfg.AgentID,
+					Filename: filepath.Base(targetPath),
+					DataB64:  base64.StdEncoding.EncodeToString(raw),
+					Size:     len(raw),
+				})
+				a.sendEncrypted(s, "collected_file", b)
+			}
+		}
+
+	case protocol.FeatureScreenshot:
+		if jpegBytes, w, h, err := win32.CaptureScreenJPEG(90); err == nil {
+			b, _ := json.Marshal(protocol.ScreenFrame{
+				AgentID:   a.cfg.AgentID,
+				Width:     w,
+				Height:    h,
+				Format:    "jpeg",
+				DataB64:   base64.StdEncoding.EncodeToString(jpegBytes),
+				Timestamp: time.Now().UnixMilli(),
+			})
+			a.sendEncrypted(s, "screenshot", b)
+		}
+
+	case protocol.FeaturePowerDown, protocol.FeaturePowerDownNow:
+		if !a.cfg.ReadOnly {
+			_ = win32.PowerDown()
+		}
+
+	case protocol.FeatureReboot:
+		if !a.cfg.ReadOnly {
+			_ = win32.Reboot()
+		}
+
+	case protocol.FeatureUserLogoff:
+		if !a.cfg.ReadOnly {
+			_ = win32.Logoff()
+		}
+	}
+}
+
+func handleInput(ev protocol.InputEvent) {
+	switch ev.Kind {
+	case "mouse_move":
+		win32.MoveMouseNorm(ev.X, ev.Y)
+	case "mouse_down":
+		win32.MoveMouseNorm(ev.X, ev.Y)
+		win32.MouseButton(ev.Button, true)
+	case "mouse_up":
+		win32.MoveMouseNorm(ev.X, ev.Y)
+		win32.MouseButton(ev.Button, false)
+	case "mouse_wheel":
+		win32.MouseWheel(ev.Delta)
+	case "key_down":
+		win32.KeyEvent(ev.KeyCode, true)
+	case "key_up":
+		win32.KeyEvent(ev.KeyCode, false)
+	}
+}
+
+func listenPort(addr string) int {
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 12100
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 {
+		return 12100
+	}
+	return p
+}
+
+func autoFindOnboardingNearby() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	dirs := []string{filepath.Dir(self), "."}
+	for _, d := range dirs {
+		matches, _ := filepath.Glob(filepath.Join(d, "*.veyonauth"))
+		if len(matches) > 0 {
+			return matches[0]
+		}
+	}
+	return ""
+}
+
+func startLANDiscoveryResponder(rt *agentRuntime) {
+	pc, err := net.ListenPacket("udp4", ":12101")
+	if err != nil {
+		return
+	}
+	go func() {
+		defer pc.Close()
+		buf := make([]byte, 512)
+		for {
+			n, addr, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			if strings.TrimSpace(string(buf[:n])) == "AMURAN_DISCOVER" {
+				inf := rt.info("lan")
+				beacon, _ := json.Marshal(protocol.DiscoveryBeacon{
+					Product:     "AMURAN Monitor Agent",
+					AgentID:     inf.ID,
+					Hostname:    inf.Hostname,
+					Username:    inf.Username,
+					Location:    inf.Location,
+					Fingerprint: inf.KeyFingerprint,
+					Port:        listenPort(rt.cfg.ListenAddr),
+					MAC:         inf.MAC,
+				})
+				_, _ = pc.WriteTo(beacon, addr)
+			}
+		}
+	}()
+}
+
+const agentStatusHTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>AMURAN Monitor Student Agent</title>
+<style>
+body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;padding:30px;}
+.box{max-width:560px;margin:0 auto;background:#0B110E;border:1px solid #1B2B23;border-radius:10px;padding:24px;}
+h2{margin:0 0 8px;color:#10B981;} p{color:#7F9F8E;font-size:13px;}
+.stat{padding:10px;background:#101915;border:1px solid #1B2B23;border-radius:6px;margin:12px 0;font-size:13px;}
+input,button{padding:8px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;}
+button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;}
+</style></head><body><div class="box">
+<h2>AMURAN Monitor — Student Endpoint</h2>
+<p>Protected by RSA-4096 + ECDH P-256 + AES-256-GCM (Developer: BK)</p>
+<div id="info" class="stat">Loading status...</div>
+<h3>Import Onboarding Document (.veyonauth)</h3>
+<input type="file" id="doc" accept=".veyonauth,.json" />
+<button onclick="imp()">Import &amp; Auto-Connect</button>
+<p id="msg"></p>
+<script>
+async function load(){const r=await fetch('/health');const d=await r.json();document.getElementById('info').innerHTML=
+'<b>Host:</b> '+d.hostname+' | <b>Keys Installed:</b> '+d.authorized_count+'<br><b>Room/Key:</b> '+(d.key_name||'None (Fail-Closed)')+
+'<br><b>Active Masters:</b> '+(d.active_masters?d.active_masters.length:0);}
+async function imp(){const f=document.getElementById('doc').files[0];if(!f)return;const txt=await f.text();
+const r=await fetch('/import',{method:'POST',body:txt});const d=await r.json();
+document.getElementById('msg').textContent=d.ok?'Connected!':'Error: '+d.error;load();}
+load();setInterval(load,4000);
+</script></div></body></html>`
+
+const demoViewerHTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>AMURAN Monitor — Teacher Screen Demo</title>
+<style>
+body{margin:0;background:#020403;color:#ECFDF5;font-family:Segoe UI,sans-serif;display:flex;flex-direction:column;height:100vh;}
+header{background:#0B110E;border-bottom:1px solid #1B2B23;padding:8px 16px;display:flex;justify-content:space-between;font-size:13px;}
+main{flex:1;display:flex;align-items:center;justify-content:center;overflow:hidden;}
+img{max-width:100%;max-height:100%;}
+</style></head><body>
+<header><span><b>AMURAN Monitor</b> — Live Teacher Broadcast</span><span style="color:#10B981;">E2EE Encrypted Stream · BK</span></header>
+<main><img id="screen" alt="Waiting for teacher screen..." /></main>
+<script>
+const ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host+'/ws/demo');
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='demo_frame'){document.getElementById('screen').src='data:image/jpeg;base64,'+m.payload.data_b64;}
+else if(m.type==='demo_end'){document.body.innerHTML='<div style="margin:auto;color:#10B981;font-size:18px;">Teacher Demo Ended. You may close this tab.</div>';}};
+</script></body></html>`
+
+func main() {
+	importDoc := flag.String("import", "", "Import .veyonauth onboarding document and auto-connect")
+	importPEM := flag.String("import-pem", "", "Import real Veyon public .pem key file")
+	coMasterPEM := flag.String("add-comaster", "", "Authorize an additional Co-Master public .pem key")
+	keyName := flag.String("key-name", "", "Key name")
+	relayURL := flag.String("relay", "", "WAN Relay WebSocket URL")
+	location := flag.String("location", "", "Classroom/location name")
+	listen := flag.String("listen", "", "LAN direct WebSocket listen address (default :11100)")
+	readOnly := flag.Bool("read-only", false, "View-only mode: disable remote input, app launch, and power control")
+	noPrompt := flag.Bool("no-prompt", false, "Do not open GUI file dialog when unconfigured")
+	flag.Parse()
+
+	ks := crypto.NewKeyStore(crypto.DefaultKeyStoreDir())
+	cfg := loadConfig()
+	rt := newAgentRuntime(cfg, ks)
+
+	if *importDoc != "" {
+		b, err := os.ReadFile(*importDoc)
+		if err != nil {
+			log.Fatalf("failed to read onboarding doc: %v", err)
+		}
+		if err := rt.applyOnboardingDoc(b); err != nil {
+			log.Fatalf("invalid onboarding doc: %v", err)
+		}
+		log.Printf("[amuran-agent] imported onboarding doc: key=%s authorized_masters=%d relay=%s",
+			rt.cfg.KeyName, len(rt.cfg.AuthorizedMasters), rt.cfg.RelayURL)
+	}
+
+	if *importPEM != "" {
+		if *keyName == "" {
+			log.Fatal("--key-name is required with --import-pem")
+		}
+		b, err := os.ReadFile(*importPEM)
+		if err != nil {
+			log.Fatalf("failed to read PEM: %v", err)
+		}
+		info, err := ks.ImportPEM(*keyName, b, true)
+		if err != nil {
+			log.Fatalf("failed to import PEM: %v", err)
+		}
+		rt.mu.Lock()
+		rt.cfg.KeyName = info.Name
+		rt.cfg.Fingerprint = info.Fingerprint
+		rt.cfg.RoomID = info.Fingerprint
+		rt.cfg.AuthorizedMasters = append(rt.cfg.AuthorizedMasters, crypto.AuthorizedMaster{
+			KeyName:      info.Name,
+			Role:         "primary_master",
+			PublicKeyPEM: string(b),
+			Fingerprint:  info.Fingerprint,
+		})
+		_ = saveConfig(rt.cfg)
+		rt.mu.Unlock()
+		rt.reloadAuthorizedKeys()
+	}
+
+	if *coMasterPEM != "" {
+		b, err := os.ReadFile(*coMasterPEM)
+		if err != nil {
+			log.Fatalf("failed to read co-master PEM: %v", err)
+		}
+		name := *keyName
+		if name == "" {
+			name = "co-master"
+		}
+		info, err := ks.ImportPEM(name, b, true)
+		if err != nil {
+			log.Fatalf("failed to import co-master PEM: %v", err)
+		}
+		rt.mu.Lock()
+		rt.cfg.AuthorizedMasters = append(rt.cfg.AuthorizedMasters, crypto.AuthorizedMaster{
+			KeyName:      info.Name,
+			Role:         "co_master",
+			PublicKeyPEM: string(b),
+			Fingerprint:  info.Fingerprint,
+		})
+		_ = saveConfig(rt.cfg)
+		rt.mu.Unlock()
+		rt.reloadAuthorizedKeys()
+	}
+
+	rt.mu.Lock()
+	if *keyName != "" && rt.cfg.KeyName == "" {
+		rt.cfg.KeyName = *keyName
+	}
+	if *relayURL != "" {
+		rt.cfg.RelayURL = *relayURL
+	}
+	if *location != "" {
+		rt.cfg.Location = *location
+	}
+	if *listen != "" {
+		rt.cfg.ListenAddr = *listen
+	}
+	if *readOnly {
+		rt.cfg.ReadOnly = true
+	}
+	_ = saveConfig(rt.cfg)
+	hasKeys := len(rt.authKeys) > 0
+	rt.mu.Unlock()
+
+	// Normal-user auto-onboarding when double-clicked without CLI arguments
+	if !hasKeys && *importDoc == "" && *importPEM == "" {
+		if nearby := autoFindOnboardingNearby(); nearby != "" {
+			if b, err := os.ReadFile(nearby); err == nil {
+				if err := rt.applyOnboardingDoc(b); err == nil {
+					log.Printf("[amuran-agent] auto-imported nearby onboarding file: %s", nearby)
+					hasKeys = true
+				}
+			}
+		}
+		if !hasKeys && !*noPrompt {
+			if picked, err := win32.OpenFileDialog("AMURAN Monitor Student — Select Onboarding File (.veyonauth)"); err == nil && picked != "" {
+				if b, err := os.ReadFile(picked); err == nil {
+					if err := rt.applyOnboardingDoc(b); err == nil {
+						log.Printf("[amuran-agent] imported selected file: %s", picked)
+						hasKeys = true
+					}
+				}
+			}
+		}
+	}
+
+	if !hasKeys {
+		log.Printf("[amuran-agent] SECURITY FAIL-CLOSED: 0 authorized master keys installed. Open http://127.0.0.1%s to import .veyonauth.", rt.cfg.ListenAddr)
+	} else {
+		log.Printf("[amuran-agent] loaded %d authorized master key(s) (E2EE AES-256-GCM + RSA-4096)", len(rt.authKeys))
+	}
+
+	startLANDiscoveryResponder(rt)
+
+	// LAN/Tailscale WebSocket + local Agent Status & Demo Viewer HTTP Server
+	go func() {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(agentStatusHTML))
+		})
+		mux.HandleFunc("/demo", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(demoViewerHTML))
+		})
+		mux.HandleFunc("/import", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" {
+				http.Error(w, "POST required", 405)
+				return
+			}
+			var buf []byte
+			buf, _ = os.ReadFile(os.DevNull)
+			_ = buf
+			tmp := make([]byte, 1024*1024)
+			n, _ := r.Body.Read(tmp)
+			if err := rt.applyOnboardingDoc(tmp[:n]); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error())))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		})
+		mux.HandleFunc("/ws/demo", func(w http.ResponseWriter, r *http.Request) {
+			c, err := ws.Upgrade(w, r)
+			if err != nil {
+				return
+			}
+			rt.demoMu.Lock()
+			rt.demoConns[c] = true
+			last := rt.lastDemo
+			rt.demoMu.Unlock()
+			if last != nil {
+				b, _ := json.Marshal(map[string]interface{}{"type": "demo_frame", "payload": last})
+				_ = c.WriteText(b)
+			}
+			defer func() {
+				rt.demoMu.Lock()
+				delete(rt.demoConns, c)
+				rt.demoMu.Unlock()
+				_ = c.Close()
+			}()
+			for {
+				if _, _, err := c.ReadMessage(); err != nil {
+					return
+				}
+			}
+		})
+		mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+			c, err := ws.Upgrade(w, r)
+			if err != nil {
+				return
+			}
+			rt.handleConn(c, "lan")
+		})
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(rt.info("lan"))
+		})
+		// Bind listener with automatic free-port fallback so real Veyon (:11100) or other apps never block startup
+		ln, err := net.Listen("tcp", rt.cfg.ListenAddr)
+		if err != nil {
+			for p := 12101; p <= 12120; p++ {
+				tryAddr := fmt.Sprintf(":%d", p)
+				if l2, e2 := net.Listen("tcp", tryAddr); e2 == nil {
+					ln = l2
+					rt.mu.Lock()
+					rt.cfg.ListenAddr = tryAddr
+					rt.mu.Unlock()
+					break
+				}
+			}
+		}
+		if ln == nil {
+			log.Printf("[amuran-agent] LAN listener error: %v", err)
+			return
+		}
+		log.Printf("[amuran-agent] LAN/Tailscale listener on %s (agent_id=%s)", rt.cfg.ListenAddr, rt.cfg.AgentID)
+		if err := http.Serve(ln, mux); err != nil {
+			log.Printf("[amuran-agent] LAN listener error: %v", err)
+		}
+	}()
+
+	// Outbound WAN Relay loop (auto-restarts when onboarding doc imported)
+	go func() {
+		for {
+			rt.mu.RLock()
+			rURL := rt.cfg.RelayURL
+			aid := rt.cfg.AgentID
+			rt.mu.RUnlock()
+			if rURL == "" {
+				select {
+				case <-rt.relayTrig:
+				case <-time.After(3 * time.Second):
+				}
+				continue
+			}
+			wsURL := strings.TrimRight(rURL, "/") + "/ws/agent?room=" + rt.roomID() + "&id=" + aid
+			log.Printf("[amuran-agent] connecting to WAN relay: %s", wsURL)
+			c, err := ws.Dial(wsURL)
+			if err != nil {
+				select {
+				case <-rt.relayTrig:
+				case <-time.After(3 * time.Second):
+				}
+				continue
+			}
+			log.Printf("[amuran-agent] connected to WAN relay!")
+			rt.handleConn(c, "relay")
+			select {
+			case <-rt.relayTrig:
+			case <-time.After(1 * time.Second):
+			}
+		}
+	}()
+
+	select {}
+}

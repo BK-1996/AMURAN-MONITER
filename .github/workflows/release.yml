@@ -1,0 +1,60 @@
+name: Build & Release AMURAN Monitor
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: false
+
+      - name: Run Go unit tests
+        working-directory: core
+        run: go test -v ./...
+
+      - name: Build AMURAN Monitor binaries & Setup.exe
+        shell: pwsh
+        run: |
+          $p = "core\cmd\amuran-setup\payload"
+          New-Item -ItemType Directory -Force -Path "$p\bin", "$p\ui\assets", "$p\config", "$p\docs" | Out-Null
+          Copy-Item "ui\*" "$p\ui\" -Force
+          Copy-Item "ui\assets\*" "$p\ui\assets\" -Force
+          Copy-Item "docs\*" "$p\docs\" -Force
+          Copy-Item "LICENSE" "$p\LICENSE.txt" -Force
+
+          Set-Location core
+          go build -ldflags="-s -w" -o "..\$p\bin\amuran-relay.exe" .\cmd\amuran-relay
+          go build -ldflags="-s -w" -o "..\$p\bin\amuran-agent.exe" .\cmd\amuran-agent
+          go build -ldflags="-s -w" -o "..\$p\bin\amuran-master.exe" .\cmd\amuran-master
+          go build -ldflags="-s -w" -o "..\$p\bin\amuran-cli.exe" .\cmd\amuran-cli
+          go build -ldflags="-s -w" -o "..\$p\AMURAN-Monitor.exe" .\cmd\amuran-launcher
+          go build -ldflags="-s -w" -o "..\$p\amuran-uninstall.exe" .\cmd\amuran-uninstall
+          go build -ldflags="-s -w" -o "..\AMURAN-Monitor-Setup.exe" .\cmd\amuran-setup
+          Copy-Item "..\$p\bin\amuran-agent.exe" "..\amuran-agent.exe" -Force
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AMURAN-Monitor-Windows-x64
+          path: |
+            AMURAN-Monitor-Setup.exe
+            amuran-agent.exe
+            docs/AMURAN-Monitor-Guide.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            AMURAN-Monitor-Setup.exe
+            amuran-agent.exe
+            docs/AMURAN-Monitor-Guide.txt

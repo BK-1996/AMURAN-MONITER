@@ -1,0 +1,1033 @@
+package main
+
+import (
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"amuran-monitor/pkg/crypto"
+	"amuran-monitor/pkg/protocol"
+	"amuran-monitor/pkg/win32"
+	"amuran-monitor/pkg/ws"
+)
+
+type ComputerEntry struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	MAC      string `json:"mac,omitempty"`
+	Location string `json:"location"`
+}
+
+type MasterConfig struct {
+	MasterID  string          `json:"master_id"`
+	ActiveKey string          `json:"active_key"`
+	RoomID    string          `json:"room_id,omitempty"`
+	RelayURL  string          `json:"relay_url"`
+	Computers []ComputerEntry `json:"computers"`
+}
+
+type agentSession struct {
+	SessionID string
+	Role      string
+	AEAD      cipher.AEAD
+	SendSeq   uint64
+	RecvSeq   uint64
+	Conn      *ws.Conn
+}
+
+type pendingMasterECDH struct {
+	Priv *ecdh.PrivateKey
+	Pub  string
+	Ch   []byte
+}
+
+type masterServer struct {
+	ks          *crypto.KeyStore
+	cfgPath     string
+	mu          sync.RWMutex
+	cfg         MasterConfig
+	agents      map[string]*protocol.AgentInfo
+	lastSeenAt  map[string]time.Time
+	lastAuthReq map[string]time.Time
+	frames      map[string]*protocol.ScreenFrame
+	lanConns    map[string]*ws.Conn
+	agentSess   map[string]*agentSession
+	pendingECDH map[string]pendingMasterECDH
+	relayConn   *ws.Conn
+	uiMu        sync.Mutex
+	uiConns     map[*ws.Conn]bool
+
+	demoMu      sync.Mutex
+	demoTargets map[string]bool
+	demoRunning bool
+}
+
+func newMasterServer(ks *crypto.KeyStore, cfgPath string) *masterServer {
+	ms := &masterServer{
+		ks:          ks,
+		cfgPath:     cfgPath,
+		agents:      make(map[string]*protocol.AgentInfo),
+		lastSeenAt:  make(map[string]time.Time),
+		lastAuthReq: make(map[string]time.Time),
+		frames:      make(map[string]*protocol.ScreenFrame),
+		lanConns:    make(map[string]*ws.Conn),
+		agentSess:   make(map[string]*agentSession),
+		pendingECDH: make(map[string]pendingMasterECDH),
+		uiConns:     make(map[*ws.Conn]bool),
+		demoTargets: make(map[string]bool),
+	}
+	ms.loadConfig()
+	return ms
+}
+
+func (ms *masterServer) loadConfig() {
+	ms.cfg = MasterConfig{RelayURL: "ws://127.0.0.1:8443"}
+	if b, err := os.ReadFile(ms.cfgPath); err == nil {
+		_ = json.Unmarshal(b, &ms.cfg)
+	}
+	if ms.cfg.MasterID == "" {
+		var rnd [6]byte
+		_, _ = rand.Read(rnd[:])
+		ms.cfg.MasterID = "master-" + hex.EncodeToString(rnd[:])
+	}
+	if ms.cfg.ActiveKey == "" {
+		if keys, err := ms.ks.ListKeys(); err == nil {
+			for _, k := range keys {
+				if k.Type == "private" {
+					ms.cfg.ActiveKey = k.Name
+					break
+				}
+			}
+		}
+	}
+}
+
+func (ms *masterServer) saveConfig() {
+	ms.mu.RLock()
+	b, _ := json.MarshalIndent(ms.cfg, "", "  ")
+	ms.mu.RUnlock()
+	_ = os.MkdirAll(filepath.Dir(ms.cfgPath), 0755)
+	_ = os.WriteFile(ms.cfgPath, b, 0600)
+}
+
+func (ms *masterServer) restartRelay() {
+	ms.mu.Lock()
+	if ms.relayConn != nil {
+		_ = ms.relayConn.Close()
+		ms.relayConn = nil
+	}
+	ms.mu.Unlock()
+}
+
+func (ms *masterServer) broadcastUI(msgType string, payload interface{}) {
+	b, err := protocol.MakeEnvelope(msgType, "master", "", "", payload)
+	if err != nil {
+		return
+	}
+	ms.uiMu.Lock()
+	var dead []*ws.Conn
+	for c := range ms.uiConns {
+		if err := c.WriteText(b); err != nil {
+			dead = append(dead, c)
+		}
+	}
+	for _, c := range dead {
+		delete(ms.uiConns, c)
+		_ = c.Close()
+	}
+	ms.uiMu.Unlock()
+}
+
+func (ms *masterServer) activeFingerprint() string {
+	ms.mu.RLock()
+	keyName := ms.cfg.ActiveKey
+	ms.mu.RUnlock()
+	if keyName == "" {
+		return "default"
+	}
+	priv, err := ms.ks.LoadPrivateKey(keyName)
+	if err != nil {
+		return "default"
+	}
+	return crypto.PublicKeyFingerprint(&priv.PublicKey)
+}
+
+func (ms *masterServer) effectiveRoomID() string {
+	ms.mu.RLock()
+	r := ms.cfg.RoomID
+	ms.mu.RUnlock()
+	if r != "" {
+		return r
+	}
+	return ms.activeFingerprint()
+}
+
+func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
+	var env protocol.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return
+	}
+	switch env.Type {
+	case "register", "heartbeat":
+		var info protocol.AgentInfo
+		if err := json.Unmarshal(env.Payload, &info); err == nil {
+			ms.mu.Lock()
+			ms.agents[info.ID] = &info
+			ms.lastSeenAt[info.ID] = time.Now()
+			_, hasSess := ms.agentSess[info.ID]
+			canReq := !hasSess && time.Since(ms.lastAuthReq[info.ID]) > 3*time.Second
+			if canReq {
+				ms.lastAuthReq[info.ID] = time.Now()
+			}
+			ms.mu.Unlock()
+			ms.broadcastUI("agent_update", info)
+			if canReq {
+				req, _ := protocol.MakeEnvelope("auth_request", ms.cfg.MasterID, info.ID, ms.effectiveRoomID(), nil)
+				_ = conn.WriteText(req)
+			}
+		}
+
+	case "agent_offline":
+		var m map[string]string
+		if err := json.Unmarshal(env.Payload, &m); err == nil {
+			id := m["id"]
+			ms.mu.Lock()
+			if a, ok := ms.agents[id]; ok {
+				a.Online = false
+				ms.broadcastUI("agent_update", a)
+			}
+			delete(ms.agentSess, id)
+			ms.mu.Unlock()
+		}
+
+	case "auth_challenge":
+		var ch protocol.AuthChallenge
+		if err := json.Unmarshal(env.Payload, &ch); err != nil {
+			return
+		}
+		ms.mu.RLock()
+		activeName := ms.cfg.ActiveKey
+		ms.mu.RUnlock()
+		keyName := activeName
+		priv, err := ms.ks.LoadPrivateKey(keyName)
+		if err != nil && ch.KeyName != "" {
+			keyName = ch.KeyName
+			priv, err = ms.ks.LoadPrivateKey(keyName)
+		}
+		if err != nil {
+			log.Printf("[master] cannot sign challenge for %s: private key %q not loaded", env.From, keyName)
+			return
+		}
+		rawCh, err := base64.StdEncoding.DecodeString(ch.Challenge)
+		if err != nil {
+			return
+		}
+		ecdhPriv, ecdhPub, err := crypto.GenerateECDHKey()
+		if err != nil {
+			return
+		}
+		transcript := crypto.BuildAuthTranscript(rawCh, ch.AgentECDHPub, ecdhPub, ms.cfg.MasterID)
+		sig, err := crypto.SignChallenge(priv, transcript)
+		if err != nil {
+			return
+		}
+
+		ms.mu.Lock()
+		ms.pendingECDH[ch.ChallengeID] = pendingMasterECDH{Priv: ecdhPriv, Pub: ch.AgentECDHPub, Ch: rawCh}
+		ms.mu.Unlock()
+
+		fp := crypto.PublicKeyFingerprint(&priv.PublicKey)
+		resp, _ := protocol.MakeEnvelope("auth_response", ms.cfg.MasterID, env.From, env.Room, protocol.AuthResponse{
+			ChallengeID:   ch.ChallengeID,
+			KeyName:       keyName,
+			Fingerprint:   fp,
+			MasterECDHPub: ecdhPub,
+			Signature:     sig,
+		})
+		_ = conn.WriteText(resp)
+
+	case "auth_result":
+		var res protocol.AuthResult
+		if err := json.Unmarshal(env.Payload, &res); err != nil {
+			return
+		}
+		if res.OK && res.SessionID != "" {
+			ms.mu.Lock()
+			pend, ok := ms.pendingECDH[res.ChallengeID]
+			delete(ms.pendingECDH, res.ChallengeID)
+			if ok {
+				if aead, err := crypto.DeriveAESGCMKey(pend.Priv, pend.Pub, pend.Ch); err == nil {
+					ms.agentSess[env.From] = &agentSession{
+						SessionID: res.SessionID,
+						Role:      res.Role,
+						AEAD:      aead,
+						Conn:      conn,
+					}
+					log.Printf("[master] E2EE AES-256-GCM session active with %s (role=%s)", env.From, res.Role)
+				}
+			}
+			ms.mu.Unlock()
+		}
+		ms.broadcastUI("auth_result", map[string]interface{}{
+			"agent_id": env.From,
+			"ok":       res.OK,
+			"role":     res.Role,
+			"message":  res.Message,
+		})
+
+	case "encrypted":
+		var pkt protocol.EncryptedPacket
+		if err := json.Unmarshal(env.Payload, &pkt); err != nil {
+			return
+		}
+		ms.mu.Lock()
+		sess, ok := ms.agentSess[env.From]
+		if !ok || sess.SessionID != pkt.SessionID || pkt.Seq <= sess.RecvSeq {
+			ms.mu.Unlock()
+			return
+		}
+		plain, err := crypto.OpenMessage(sess.AEAD, 2, pkt.Seq, pkt.CiphertextB64)
+		if err != nil {
+			ms.mu.Unlock()
+			return
+		}
+		sess.RecvSeq = pkt.Seq
+		ms.mu.Unlock()
+
+		switch pkt.InnerType {
+		case "frame", "screenshot":
+			var fr protocol.ScreenFrame
+			if err := json.Unmarshal(plain, &fr); err == nil {
+				if pkt.InnerType == "frame" {
+					ms.mu.Lock()
+					ms.frames[fr.AgentID] = &fr
+					ms.mu.Unlock()
+				}
+				ms.broadcastUI(pkt.InnerType, fr)
+			}
+		case "collected_file":
+			var cf protocol.CollectedFile
+			if err := json.Unmarshal(plain, &cf); err == nil {
+				ms.broadcastUI("collected_file", cf)
+			}
+		}
+	}
+}
+
+func (ms *masterServer) startReaperLoop() {
+	go func() {
+		for range time.Tick(5 * time.Second) {
+			now := time.Now()
+			ms.mu.Lock()
+			for id, a := range ms.agents {
+				if a.Online && now.Sub(ms.lastSeenAt[id]) > 20*time.Second {
+					a.Online = false
+					delete(ms.agentSess, id)
+					ms.broadcastUI("agent_update", *a)
+				}
+			}
+			ms.mu.Unlock()
+		}
+	}()
+}
+
+func (ms *masterServer) startDemoLoop() {
+	ms.demoMu.Lock()
+	if ms.demoRunning {
+		ms.demoMu.Unlock()
+		return
+	}
+	ms.demoRunning = true
+	ms.demoMu.Unlock()
+
+	go func() {
+		defer func() {
+			ms.demoMu.Lock()
+			ms.demoRunning = false
+			ms.demoMu.Unlock()
+		}()
+		for {
+			ms.demoMu.Lock()
+			var ids []string
+			for id := range ms.demoTargets {
+				ids = append(ids, id)
+			}
+			ms.demoMu.Unlock()
+			if len(ids) == 0 {
+				return
+			}
+			jpegBytes, w, h, err := win32.CaptureScreenJPEG(60)
+			if err == nil && len(jpegBytes) > 0 {
+				df := protocol.DemoFrame{
+					Mode:      "fullscreen",
+					Width:     w,
+					Height:    h,
+					DataB64:   base64.StdEncoding.EncodeToString(jpegBytes),
+					Timestamp: time.Now().UnixMilli(),
+				}
+				for _, id := range ids {
+					_ = ms.sendToAgent(id, "demo_frame", df)
+				}
+			}
+			time.Sleep(140 * time.Millisecond)
+		}
+	}()
+}
+
+func (ms *masterServer) startRelayLoop() {
+	go func() {
+		for {
+			ms.mu.RLock()
+			relayURL := ms.cfg.RelayURL
+			masterID := ms.cfg.MasterID
+			ms.mu.RUnlock()
+			room := ms.effectiveRoomID()
+			if relayURL == "" {
+				time.Sleep(1 * time.Second)
+				continue
+			}
+			wsURL := strings.TrimRight(relayURL, "/") + "/ws/master?room=" + room + "&id=" + masterID
+			c, err := ws.Dial(wsURL)
+			if err != nil {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			ms.mu.Lock()
+			ms.relayConn = c
+			ms.mu.Unlock()
+			log.Printf("[amuran-master] connected to WAN relay: %s", wsURL)
+			ms.broadcastUI("relay_status", map[string]interface{}{"connected": true, "url": relayURL, "room": room})
+
+			done := make(chan struct{})
+			go func(conn *ws.Conn) {
+				t := time.NewTicker(10 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-done:
+						return
+					case <-t.C:
+						if err := conn.WritePing(); err != nil {
+							_ = conn.Close()
+							return
+						}
+					}
+				}
+			}(c)
+
+			for {
+				_ = c.SetReadDeadline(time.Now().Add(35 * time.Second))
+				_, msg, err := c.ReadMessage()
+				if err != nil {
+					break
+				}
+				ms.handleIncomingEnvelope(c, msg)
+			}
+			close(done)
+
+			ms.mu.Lock()
+			if ms.relayConn == c {
+				ms.relayConn = nil
+			}
+			ms.mu.Unlock()
+			_ = c.Close()
+			ms.broadcastUI("relay_status", map[string]interface{}{"connected": false, "url": relayURL, "room": room})
+			time.Sleep(300 * time.Millisecond)
+		}
+	}()
+}
+
+func (ms *masterServer) connectLANComputer(comp ComputerEntry) {
+	go func() {
+		port := comp.Port
+		if port == 0 {
+			port = 12100
+		}
+		url := fmt.Sprintf("ws://%s:%d/ws", comp.Host, port)
+		c, err := ws.Dial(url)
+		if err != nil {
+			return
+		}
+		ms.mu.Lock()
+		ms.lanConns[comp.ID] = c
+		ms.mu.Unlock()
+		defer func() {
+			ms.mu.Lock()
+			delete(ms.lanConns, comp.ID)
+			ms.mu.Unlock()
+			_ = c.Close()
+		}()
+
+		req, _ := protocol.MakeEnvelope("auth_request", ms.cfg.MasterID, comp.ID, "", nil)
+		_ = c.WriteText(req)
+
+		for {
+			_ = c.SetReadDeadline(time.Now().Add(35 * time.Second))
+			_, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			ms.handleIncomingEnvelope(c, msg)
+		}
+	}()
+}
+
+func (ms *masterServer) sendToAgent(agentID string, innerType string, payload interface{}) error {
+	plain, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	ms.mu.Lock()
+	sess, ok := ms.agentSess[agentID]
+	if !ok {
+		ms.mu.Unlock()
+		return fmt.Errorf("agent %s is not E2EE authenticated yet", agentID)
+	}
+	sess.SendSeq++
+	seq := sess.SendSeq
+	ct, err := crypto.SealMessage(sess.AEAD, 1, seq, plain)
+	conn := sess.Conn
+	if conn == nil {
+		conn = ms.relayConn
+	}
+	ms.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	b, err := protocol.MakeEnvelope("encrypted", ms.cfg.MasterID, agentID, ms.effectiveRoomID(), protocol.EncryptedPacket{
+		SessionID:     sess.SessionID,
+		Seq:           seq,
+		InnerType:     innerType,
+		CiphertextB64: ct,
+	})
+	if err != nil {
+		return err
+	}
+	if conn != nil {
+		return conn.WriteText(b)
+	}
+	return fmt.Errorf("no active transport to agent %s", agentID)
+}
+
+func scanLANAgents() []map[string]interface{} {
+	pc, err := net.ListenPacket("udp4", ":0")
+	if err != nil {
+		return nil
+	}
+	defer pc.Close()
+	bcast, _ := net.ResolveUDPAddr("udp4", "255.255.255.255:12101")
+	_, _ = pc.WriteTo([]byte("AMURAN_DISCOVER"), bcast)
+	_ = pc.SetReadDeadline(time.Now().Add(1100 * time.Millisecond))
+
+	var found []map[string]interface{}
+	seen := map[string]bool{}
+	buf := make([]byte, 2048)
+	for {
+		n, addr, err := pc.ReadFrom(buf)
+		if err != nil {
+			break
+		}
+		var b protocol.DiscoveryBeacon
+		if err := json.Unmarshal(buf[:n], &b); err == nil && b.AgentID != "" && !seen[b.AgentID] {
+			seen[b.AgentID] = true
+			host, _, _ := net.SplitHostPort(addr.String())
+			found = append(found, map[string]interface{}{
+				"agent_id":    b.AgentID,
+				"hostname":    b.Hostname,
+				"username":    b.Username,
+				"location":    b.Location,
+				"host":        host,
+				"port":        b.Port,
+				"mac":         b.MAC,
+				"fingerprint": b.Fingerprint,
+			})
+		}
+	}
+	return found
+}
+
+func detectLocalTailscaleIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP.To4() != nil {
+				ip4 := ipNet.IP.To4()
+				if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+					return ipNet.IP.String()
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func sendWOL(macStr string) error {
+	hw, err := net.ParseMAC(strings.ReplaceAll(macStr, "-", ":"))
+	if err != nil {
+		return err
+	}
+	var pkt [102]byte
+	for i := 0; i < 6; i++ {
+		pkt[i] = 0xFF
+	}
+	for i := 0; i < 16; i++ {
+		copy(pkt[6+i*6:], hw)
+	}
+	conn, err := net.Dial("udp", "255.255.255.255:9")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Write(pkt[:])
+	return err
+}
+
+func writeJSON(w http.ResponseWriter, status int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func main() {
+	listen := flag.String("listen", ":8080", "Master Web UI & API listen address")
+	uiDir := flag.String("ui-dir", "", "Path to UI directory")
+	flag.Parse()
+
+	ks := crypto.NewKeyStore(crypto.DefaultKeyStoreDir())
+	home, _ := os.UserHomeDir()
+	cfgPath := filepath.Join(home, ".amuran-monitor", "master-config.json")
+	ms := newMasterServer(ks, cfgPath)
+	ms.startRelayLoop()
+	ms.startReaperLoop()
+
+	for _, comp := range ms.cfg.Computers {
+		ms.connectLANComputer(comp)
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
+		ms.mu.RLock()
+		defer ms.mu.RUnlock()
+		_, realVeyonErr := os.Stat(crypto.RealVeyonSystemKeyDir())
+		writeJSON(w, 200, map[string]interface{}{
+			"product":             "AMURAN Monitor",
+			"version":             "2.0.0",
+			"developer":           "BK",
+			"master_id":           ms.cfg.MasterID,
+			"active_key":          ms.cfg.ActiveKey,
+			"active_fingerprint":  ms.activeFingerprint(),
+			"room_id":             ms.effectiveRoomID(),
+			"relay_url":           ms.cfg.RelayURL,
+			"relay_connected":     ms.relayConn != nil,
+			"tailscale_ip":        detectLocalTailscaleIP(),
+			"keystore_dir":        ks.BaseDir,
+			"real_veyon_keys_dir": crypto.RealVeyonSystemKeyDir(),
+			"real_veyon_detected": realVeyonErr == nil,
+			"e2ee_sessions":       len(ms.agentSess),
+		})
+	})
+
+	mux.HandleFunc("/api/security/audit", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]interface{}{
+			"developer": "BK",
+			"controls": []map[string]string{
+				{"control": "Identity & Key Auth", "detail": "RSA-4096 PKCS#1 v1.5 SHA-256 + 128-byte random challenge", "status": "enforced"},
+				{"control": "Forward Secrecy & E2EE", "detail": "Ephemeral ECDH P-256 + AES-256-GCM AEAD per Master-Agent session", "status": "enforced"},
+				{"control": "Anti-Replay & Anti-MITM", "detail": "Signed auth transcript + strictly monotonic uint64 sequence nonces", "status": "enforced"},
+				{"control": "Fail-Closed Agent", "detail": "0 frames streamed & 0 commands accepted without verified RSA key", "status": "enforced"},
+				{"control": "Brute-Force Lockout", "detail": "60s peer lockout after 3 failed RSA auth signatures", "status": "enforced"},
+				{"control": "Dual / Co-Master Access", "detail": "Independent E2EE sessions for Primary Master + Co-Master", "status": "supported"},
+				{"control": "Malware/Trojan Upload Filter", "detail": "Path traversal sanitization + executable extension blocklist (.exe/.bat/.ps1/.dll)", "status": "enforced"},
+			},
+		})
+	})
+
+	mux.HandleFunc("/api/keys", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "GET":
+			keys, err := ks.ListKeys()
+			if err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]interface{}{"keys": keys, "active_key": ms.cfg.ActiveKey})
+		case "DELETE":
+			name := r.URL.Query().Get("name")
+			kt := r.URL.Query().Get("type")
+			if err := ks.DeleteKey(name, kt); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"ok": true})
+		}
+	})
+
+	mux.HandleFunc("/api/keys/generate", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		priv, pub, err := ks.GenerateKeyPair(body.Name)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		ms.mu.Lock()
+		ms.cfg.ActiveKey = priv.Name
+		ms.mu.Unlock()
+		ms.saveConfig()
+		ms.restartRelay()
+		writeJSON(w, 200, map[string]interface{}{"private": priv, "public": pub})
+	})
+
+	mux.HandleFunc("/api/keys/import", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name    string `json:"name"`
+			PEMData string `json:"pem_data"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		info, err := ks.ImportPEM(body.Name, []byte(body.PEMData), true)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if info.Type == "private" {
+			ms.mu.Lock()
+			ms.cfg.ActiveKey = info.Name
+			ms.mu.Unlock()
+			ms.saveConfig()
+			ms.restartRelay()
+		}
+		writeJSON(w, 200, info)
+	})
+
+	mux.HandleFunc("/api/keys/import-system", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		imported, err := ks.ImportFromRealVeyon(crypto.RealVeyonSystemKeyDir())
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		for _, k := range imported {
+			if k.Type == "private" {
+				ms.mu.Lock()
+				ms.cfg.ActiveKey = k.Name
+				ms.mu.Unlock()
+				ms.saveConfig()
+				ms.restartRelay()
+				break
+			}
+		}
+		writeJSON(w, 200, map[string]interface{}{"imported": imported})
+	})
+
+	mux.HandleFunc("/api/keys/active", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		ms.mu.Lock()
+		ms.cfg.ActiveKey = body.Name
+		ms.mu.Unlock()
+		ms.saveConfig()
+		ms.restartRelay()
+		writeJSON(w, 200, map[string]string{"active_key": body.Name})
+	})
+
+	mux.HandleFunc("/api/keys/export", func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Query().Get("name")
+		kt := r.URL.Query().Get("type")
+		data, fname, err := ks.ExportPEM(name, kt)
+		if err != nil {
+			writeJSON(w, 404, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		_, _ = w.Write(data)
+	})
+
+	mux.HandleFunc("/api/onboarding/create", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			KeyName      string `json:"key_name"`
+			CoMasterName string `json:"comaster_name"`
+			CoMasterPEM  string `json:"comaster_pem"`
+			RelayURL     string `json:"relay_url"`
+			MasterHost   string `json:"master_host"`
+			MasterPort   int    `json:"master_port"`
+			TailscaleIP  string `json:"tailscale_ip"`
+			Location     string `json:"location"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.KeyName == "" {
+			body.KeyName = ms.cfg.ActiveKey
+		}
+		if body.RelayURL == "" {
+			body.RelayURL = ms.cfg.RelayURL
+		}
+		if body.TailscaleIP == "" {
+			body.TailscaleIP = detectLocalTailscaleIP()
+		}
+		var coMasters []crypto.AuthorizedMaster
+		if body.CoMasterPEM != "" {
+			cmName := body.CoMasterName
+			if cmName == "" {
+				cmName = "co-master"
+			}
+			coMasters = append(coMasters, crypto.AuthorizedMaster{
+				KeyName:      cmName,
+				Role:         "co_master",
+				PublicKeyPEM: body.CoMasterPEM,
+			})
+		} else if body.CoMasterName != "" {
+			if pubBytes, _, err := ks.ExportPEM(body.CoMasterName, "public"); err == nil {
+				coMasters = append(coMasters, crypto.AuthorizedMaster{
+					KeyName:      body.CoMasterName,
+					Role:         "co_master",
+					PublicKeyPEM: string(pubBytes),
+				})
+			}
+		}
+
+		doc, err := ks.CreateOnboardingDocument(body.KeyName, body.RelayURL, body.MasterHost, body.MasterPort, body.TailscaleIP, body.Location, coMasters...)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, doc)
+	})
+
+	mux.HandleFunc("/api/config/relay", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RelayURL string `json:"relay_url"`
+			RoomID   string `json:"room_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		ms.mu.Lock()
+		if body.RelayURL != "" {
+			ms.cfg.RelayURL = body.RelayURL
+		}
+		ms.cfg.RoomID = body.RoomID
+		ms.mu.Unlock()
+		ms.saveConfig()
+		ms.restartRelay()
+		writeJSON(w, 200, map[string]string{"relay_url": ms.cfg.RelayURL, "room_id": ms.effectiveRoomID()})
+	})
+
+	mux.HandleFunc("/api/computers/scan", func(w http.ResponseWriter, r *http.Request) {
+		found := scanLANAgents()
+		for _, item := range found {
+			c := ComputerEntry{
+				ID:       item["agent_id"].(string),
+				Name:     item["hostname"].(string),
+				Host:     item["host"].(string),
+				Port:     item["port"].(int),
+				MAC:      item["mac"].(string),
+				Location: item["location"].(string),
+			}
+			ms.connectLANComputer(c)
+		}
+		writeJSON(w, 200, map[string]interface{}{"discovered": found})
+	})
+
+	mux.HandleFunc("/api/computers", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "GET":
+			ms.mu.RLock()
+			defer ms.mu.RUnlock()
+			var list []protocol.AgentInfo
+			for _, a := range ms.agents {
+				list = append(list, *a)
+			}
+			writeJSON(w, 200, map[string]interface{}{
+				"agents":    list,
+				"directory": ms.cfg.Computers,
+			})
+		case "POST":
+			var c ComputerEntry
+			if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if c.ID == "" {
+				c.ID = c.Host
+			}
+			if c.Port == 0 {
+				c.Port = 12100
+			}
+			ms.mu.Lock()
+			ms.cfg.Computers = append(ms.cfg.Computers, c)
+			ms.mu.Unlock()
+			ms.saveConfig()
+			ms.connectLANComputer(c)
+			writeJSON(w, 200, c)
+		case "DELETE":
+			id := r.URL.Query().Get("id")
+			ms.mu.Lock()
+			delete(ms.agents, id)
+			delete(ms.frames, id)
+			delete(ms.agentSess, id)
+			var kept []ComputerEntry
+			for _, c := range ms.cfg.Computers {
+				if c.ID != id {
+					kept = append(kept, c)
+				}
+			}
+			ms.cfg.Computers = kept
+			ms.mu.Unlock()
+			ms.saveConfig()
+			writeJSON(w, 200, map[string]bool{"ok": true})
+		}
+	})
+
+	mux.HandleFunc("/api/feature", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			AgentIDs   []string               `json:"agent_ids"`
+			FeatureUID string                 `json:"feature_uid"`
+			Action     string                 `json:"action"`
+			Arguments  map[string]interface{} `json:"arguments"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.FeatureUID == protocol.FeaturePowerOn {
+			mac, _ := body.Arguments["mac"].(string)
+			if mac != "" {
+				_ = sendWOL(mac)
+			} else {
+				for _, id := range body.AgentIDs {
+					ms.mu.RLock()
+					a := ms.agents[id]
+					ms.mu.RUnlock()
+					if a != nil && a.MAC != "" {
+						_ = sendWOL(a.MAC)
+					}
+				}
+			}
+			writeJSON(w, 200, map[string]bool{"ok": true})
+			return
+		}
+
+		// Handle Demo broadcast state
+		if body.FeatureUID == protocol.FeatureDemo || body.FeatureUID == protocol.FeatureShareOwnScreenFullScreen || body.FeatureUID == protocol.FeatureShareOwnScreenWindow {
+			ms.demoMu.Lock()
+			for _, id := range body.AgentIDs {
+				if body.Action == "start" {
+					ms.demoTargets[id] = true
+				} else {
+					delete(ms.demoTargets, id)
+				}
+			}
+			ms.demoMu.Unlock()
+			if body.Action == "start" {
+				ms.startDemoLoop()
+			}
+		}
+
+		cmd := protocol.FeatureCommand{
+			FeatureUID: body.FeatureUID,
+			Action:     body.Action,
+			Arguments:  body.Arguments,
+		}
+		for _, id := range body.AgentIDs {
+			_ = ms.sendToAgent(id, "feature", cmd)
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("/ws/ui", func(w http.ResponseWriter, r *http.Request) {
+		c, err := ws.Upgrade(w, r)
+		if err != nil {
+			return
+		}
+		ms.uiMu.Lock()
+		ms.uiConns[c] = true
+		ms.uiMu.Unlock()
+
+		ms.mu.RLock()
+		for _, a := range ms.agents {
+			b, _ := protocol.MakeEnvelope("agent_update", "master", "", "", a)
+			_ = c.WriteText(b)
+		}
+		for _, f := range ms.frames {
+			b, _ := protocol.MakeEnvelope("frame", "master", "", "", f)
+			_ = c.WriteText(b)
+		}
+		ms.mu.RUnlock()
+
+		defer func() {
+			ms.uiMu.Lock()
+			delete(ms.uiConns, c)
+			ms.uiMu.Unlock()
+			_ = c.Close()
+		}()
+
+		for {
+			_, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			var env protocol.Envelope
+			if err := json.Unmarshal(msg, &env); err == nil && env.Type == "input" && env.To != "" {
+				var ev protocol.InputEvent
+				if err := json.Unmarshal(env.Payload, &ev); err == nil {
+					_ = ms.sendToAgent(env.To, "input", ev)
+				}
+			}
+		}
+	})
+
+	if *uiDir != "" {
+		mux.Handle("/", http.FileServer(http.Dir(*uiDir)))
+	} else {
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<h1>AMURAN Monitor Master Backend Running</h1><p>Developed by BK</p>"))
+		})
+	}
+
+	log.Printf("[amuran-master] listening on http://127.0.0.1%s (Developer: BK)", *listen)
+	if err := http.ListenAndServe(*listen, mux); err != nil {
+		log.Fatal(err)
+	}
+}

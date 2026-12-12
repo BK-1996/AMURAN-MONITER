@@ -1,0 +1,119 @@
+================================================================================
+                        AMURAN MONITOR — USER GUIDE
+           Acting Developer: BK  |  Guide Written by: Antigravity
+================================================================================
+
+Welcome to AMURAN Monitor (v2.0)!
+This guide explains in plain, simple steps how to create your security key,
+connect Student PCs (on the same Wi-Fi OR different ISPs), allow a second
+Master (Co-Master) to monitor the same PC, and keep everything safe.
+
+--------------------------------------------------------------------------------
+WHAT IS IN YOUR INSTALL FOLDER?
+--------------------------------------------------------------------------------
+  AMURAN-Monitor.exe     -> Double-click to launch AMURAN Monitor!
+  amuran-uninstall.exe   -> Cleanly removes AMURAN Monitor & shortcuts.
+  bin\amuran-master.exe  -> Teacher/Master console engine.
+  bin\amuran-agent.exe   -> Student PC background app.
+  bin\amuran-relay.exe   -> Cross-ISP bridge server (no VPN needed).
+  bin\amuran-cli.exe     -> Command-line tool for key & file management.
+  docs\                  -> This guide, security notes, and IT signing script.
+  config\                -> Default settings.
+  SHA256SUMS.txt         -> Official file fingerprints to verify integrity.
+
+--------------------------------------------------------------------------------
+STEP 1: OPEN AMURAN MONITOR (TEACHER / MASTER PC)
+--------------------------------------------------------------------------------
+1. Double-click "AMURAN Monitor" on your Desktop (or AMURAN-Monitor.exe).
+2. Your browser automatically opens: http://127.0.0.1:8080
+
+--------------------------------------------------------------------------------
+STEP 2: GENERATE YOUR SECURITY KEY (OR IMPORT A REAL VEYON KEY)
+--------------------------------------------------------------------------------
+Click the "Keys & Onboarding" tab at the top:
+
+  OPTION A — Create a New Key (Easiest):
+    1. Type a simple name (example: class1) in box 1.
+    2. Click "Generate 4096-bit RSA Pair".
+    3. Your key is created and automatically set as Active.
+
+  OPTION B — Use an Existing Veyon Key:
+    * Click "Import Real Veyon Keys (C:\ProgramData\Veyon\keys)" if Veyon
+      is already installed on your PC, OR upload any ".pem" key file in box 2.
+
+--------------------------------------------------------------------------------
+STEP 3: CREATE THE STUDENT CONNECT FILE (.veyonauth)
+--------------------------------------------------------------------------------
+Still in "Keys & Onboarding", scroll to box 4:
+  1. Key name: leave blank (uses your Active key) or enter "class1".
+  2. Relay URL:
+     - Testing on same PC:  ws://127.0.0.1:8443
+     - Across different ISPs: run bin\amuran-relay.exe on a public server
+       or tunnel (Cloudflare Tunnel / ngrok) and paste that wss://... address.
+  3. Location: enter a room name (example: Lab-01).
+  4. Click "Create & Download .veyonauth".
+     This saves a file like "class1.veyonauth" in your Downloads folder.
+
+--------------------------------------------------------------------------------
+STEP 4: CONNECT A STUDENT PC (1 COMMAND)
+--------------------------------------------------------------------------------
+1. Copy TWO files to the Student PC:
+     - bin\amuran-agent.exe
+     - class1.veyonauth
+2. Open PowerShell / Command Prompt on the Student PC and run:
+     amuran-agent.exe --import class1.veyonauth
+
+Done! The Student PC imports the key, locks onto your Relay/Room, and
+immediately appears on your "Monitoring" screen.
+(From then on, just run "amuran-agent.exe" — it remembers everything.)
+
+--------------------------------------------------------------------------------
+STEP 5: HOW TWO PEOPLE CAN MONITOR THE SAME PC (PRIMARY MASTER + CO-MASTER)
+--------------------------------------------------------------------------------
+AMURAN Monitor lets TWO (or more) teachers/admins monitor the same Student PC:
+
+  1. The Co-Master opens AMURAN Monitor on their PC, generates their own key
+     (example: comaster), and clicks "Export PEM" on their PUBLIC key.
+  2. The Primary Master goes to "Keys & Onboarding" -> Box 4:
+     - Selects the Co-Master's public ".pem" file (or pastes it).
+     - Clicks "Create & Download .veyonauth".
+     - Imports that ".veyonauth" on the Student PC(s).
+  3. The Co-Master opens "Network & Relay", pastes the Primary Master's
+     "Room ID" (fingerprint shown on Primary Master), and clicks "Save & Connect".
+
+Both Masters now have their OWN encrypted AES-256-GCM session to the Student
+PC and can view/monitor simultaneously!
+
+--------------------------------------------------------------------------------
+HOW SECURITY WORKS (WHY NOBODY ELSE CAN HIJACK OR SPY ON THE PC)
+--------------------------------------------------------------------------------
+1. Only Authorized Keys Work (Fail-Closed):
+   If a Student PC has no authorized Master public key, it refuses ALL screen
+   streams and ALL commands. Nobody on the same Wi-Fi or Relay can connect.
+2. 4096-Bit RSA Identity Check (128-Byte Challenge):
+   Every time a Master connects, the Student sends a fresh 128-byte random
+   challenge. Only the real Master holding the secret private key can sign it.
+   3 failed tries trigger an automatic 60-second lockout.
+3. End-to-End Encryption (ECDH P-256 + AES-256-GCM):
+   Even the Relay server CANNOT see student screens or fake commands. Every
+   screen frame and command is encrypted with a fresh per-session AES-256-GCM
+   key and numbered sequentially so attackers cannot replay old commands.
+4. Anti-Trojan / Anti-Ransomware File Guard:
+   File distribution blocks dangerous executable types (.exe, .bat, .cmd,
+   .ps1, .vbs, .dll, .msi, .scr) and blocks path traversal ("..").
+   You can also run a Student PC in view-only mode:
+     amuran-agent.exe --read-only
+
+--------------------------------------------------------------------------------
+NOTE ON WINDOWS DEFENDER / SMART SCREEN (FOR LAB IT ADMINS)
+--------------------------------------------------------------------------------
+Because newly compiled software does not yet have a paid Microsoft EV
+certificate, Windows Defender may sometimes flag new executables on first run.
+Do NOT turn off Windows Defender. Instead, for your own classroom/lab:
+  - Verify file hashes against SHA256SUMS.txt, AND
+  - Optionally run docs\Sign-AMURAN-LocalCert.ps1 as Administrator to sign
+    the binaries with your own trusted local Authenticode certificate.
+
+--------------------------------------------------------------------------------
+Acting Developer: BK  |  Written by Antigravity
+================================================================================

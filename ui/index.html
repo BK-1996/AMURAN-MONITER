@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AMURAN Monitor — Master Console</title>
+  <link rel="icon" href="/assets/amuran.ico" />
+  <style>
+    :root {
+      --bg: #050807;
+      --panel: #0B110E;
+      --panel-2: #101915;
+      --border: #1B2B23;
+      --border-hi: #264234;
+      --text: #ECFDF5;
+      --muted: #7F9F8E;
+      --accent: #10B981;
+      --accent-hi: #22C55E;
+      --accent-dim: rgba(16, 185, 129, 0.14);
+      --danger: #EF4444;
+      --amber: #F59E0B;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand img { width: 32px; height: 32px; border-radius: 7px; }
+    .brand-title { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+    .badge {
+      font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 600;
+      background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.12); color: #34D399; border-color: rgba(16, 185, 129, 0.35); }
+    .badge.warn { background: rgba(245, 158, 11, 0.12); color: #FBBF24; border-color: rgba(245, 158, 11, 0.3); }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      padding: 7px 13px; border-radius: 7px; cursor: pointer; font-weight: 600; font-size: 12px;
+      display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s;
+    }
+    .tab:hover { color: var(--text); border-color: var(--border-hi); }
+    .tab.active { background: var(--accent); color: #04120C; border-color: var(--accent); }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 20px;
+      background: var(--panel-2); border-bottom: 1px solid var(--border); align-items: center;
+    }
+    .filterbar {
+      display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 20px;
+      background: #070C0A; border-bottom: 1px solid var(--border); align-items: center;
+    }
+    .pill {
+      padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel); color: var(--muted); cursor: pointer;
+    }
+    .pill.active { background: var(--accent-dim); color: #34D399; border-color: var(--accent); }
+    .btn {
+      background: var(--panel); border: 1px solid var(--border); color: var(--text);
+      padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 5px; transition: all 0.12s; text-decoration: none;
+    }
+    .btn:hover { background: #14221B; border-color: var(--border-hi); }
+    .btn.primary { background: var(--accent); color: #04120C; border-color: var(--accent); }
+    .btn.primary:hover { background: var(--accent-hi); }
+    .btn.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.35); color: #FCA5A5; }
+    .btn.danger:hover { background: rgba(239, 68, 68, 0.28); }
+    .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; }
+    svg.ic { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    main { flex: 1; overflow: auto; padding: 18px 20px; position: relative; }
+    .grid {
+      display: grid; gap: 16px;
+      grid-template-columns: repeat(auto-fill, minmax(var(--card-w, 290px), 1fr));
+    }
+    .card {
+      background: var(--panel); border: 1.5px solid var(--border); border-radius: 10px;
+      overflow: hidden; cursor: pointer; transition: border-color 0.15s;
+    }
+    .card:hover { border-color: var(--border-hi); }
+    .card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25); }
+    .card-screen {
+      aspect-ratio: 16/9; background: #020403; display: flex; align-items: center; justify-content: center;
+      position: relative; overflow: hidden;
+    }
+    .card-screen img { width: 100%; height: 100%; object-fit: contain; }
+    .e2ee-pill {
+      position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 700;
+      padding: 2px 7px; border-radius: 999px; background: rgba(5, 8, 7, 0.85);
+      border: 1px solid rgba(16, 185, 129, 0.45); color: #34D399;
+    }
+    .loc-pill {
+      position: absolute; top: 8px; left: 8px; font-size: 10px; font-weight: 600;
+      padding: 2px 7px; border-radius: 999px; background: rgba(5, 8, 7, 0.85);
+      border: 1px solid var(--border); color: var(--muted);
+    }
+    .card-meta { padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    .card-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+    .card-sub { color: var(--muted); font-size: 11px; margin-top: 3px; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .status-dot.on { background: var(--accent-hi); box-shadow: 0 0 8px rgba(34,197,94,0.7); }
+    .status-dot.off { background: var(--danger); }
+    .panel-box {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 18px; margin-bottom: 16px;
+    }
+    .panel-box h3 { margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: #D1FAE5; display: flex; align-items: center; gap: 8px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    input, textarea, select {
+      background: #060A08; border: 1px solid var(--border); color: var(--text);
+      padding: 7px 10px; border-radius: 6px; font-size: 12.5px; outline: none;
+    }
+    input[type="text"], input:not([type]) { min-width: 210px; }
+    input[type="range"] { accent-color: var(--accent); padding: 0; border: none; background: transparent; cursor: pointer; }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    textarea { width: 100%; font-family: "JetBrains Mono", Consolas, monospace; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 4, 3, 0.86);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel); border: 1px solid var(--border-hi); border-radius: 12px;
+      width: 92vw; max-width: 1140px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    .modal-header {
+      padding: 10px 16px; background: var(--panel-2); border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .modal-body { flex: 1; background: #020403; display: flex; align-items: center; justify-content: center; overflow: auto; padding: 12px; }
+    .modal-body img { max-width: 100%; max-height: 75vh; cursor: crosshair; }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; bottom: 38px; right: 20px; background: var(--panel-2);
+      border: 1px solid var(--accent); padding: 10px 16px; border-radius: 8px;
+      font-size: 12px; font-weight: 600; z-index: 100; display: none; color: #D1FAE5;
+    }
+    footer {
+      padding: 6px 20px; background: var(--panel); border-top: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted);
+    }
+    .bk-watermark {
+      font-weight: 700; color: #34D399; letter-spacing: 0.8px;
+      padding: 2px 8px; border-radius: 4px; background: var(--accent-dim); border: 1px solid rgba(16,185,129,0.25);
+    }
+    .workspace-watermark {
+      position: fixed; right: 22px; bottom: 42px; pointer-events: none; user-select: none;
+      font-size: 11px; font-weight: 700; letter-spacing: 2px; color: rgba(16, 185, 129, 0.16);
+      text-transform: uppercase;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="/assets/amuran-logo.png" alt="AMURAN Monitor" />
+      <div>
+        <div class="brand-title">AMURAN Monitor</div>
+        <div class="brand-sub">Classroom &amp; Remote Endpoint Suite</div>
+      </div>
+      <span id="relayBadge" class="badge warn">Relay: Offline</span>
+      <span id="keyBadge" class="badge">Key: None</span>
+      <span id="e2eeBadge" class="badge ok">E2EE: AES-256-GCM</span>
+      <span id="tsBadge" class="badge hidden">Tailscale</span>
+    </div>
+    <div class="tabs">
+      <button class="tab active" data-tab="monitor">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        Monitoring
+      </button>
+      <button class="tab" data-tab="keys">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        Keys &amp; Onboarding
+      </button>
+      <button class="tab" data-tab="network">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        Network &amp; Relay
+      </button>
+      <button class="tab" data-tab="security">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        Security Audit
+      </button>
+      <button class="tab" onclick="openAbout()">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+        About
+      </button>
+    </div>
+  </header>
+
+  <div id="monitorToolbar" class="toolbar">
+    <button class="btn primary" onclick="selectAll()">
+      <svg class="ic" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      Select All
+    </button>
+    <button class="btn" onclick="clearSelection()">Clear</button>
+    <div class="sep"></div>
+    <button class="btn" onclick="openRemote('view')">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+      Remote View
+    </button>
+    <button class="btn primary" onclick="openRemote('control')">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></svg>
+      Remote Control
+    </button>
+    <button id="demoBtn" class="btn" onclick="toggleDemo()">
+      <svg class="ic" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+      Start Demo
+    </button>
+    <div class="sep"></div>
+    <button class="btn" onclick="sendFeature('ccb535a2-1d24-4cc1-a709-8b47d2b2ac79', 'start')">
+      <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      Lock
+    </button>
+    <button class="btn" onclick="sendFeature('ccb535a2-1d24-4cc1-a709-8b47d2b2ac79', 'stop')">
+      <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+      Unlock
+    </button>
+    <button class="btn" onclick="promptTextMessage()">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      Message
+    </button>
+    <button class="btn" onclick="sendFeature('7310707d-3918-460d-a949-b060bcc4074e', 'start')">Identify</button>
+    <button class="btn" onclick="promptStartApp()">
+      <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+      Start App
+    </button>
+    <button class="btn" onclick="promptOpenWebsite()">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+      Open URL
+    </button>
+    <button class="btn" onclick="triggerDistributeFile()">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      Send File
+    </button>
+    <button class="btn" onclick="promptCollectFile()">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Collect File
+    </button>
+    <button class="btn" onclick="sendFeature('d5ee3aac-2a87-4d05-b827-0c20344490bd', 'start')">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      Screenshot
+    </button>
+    <div class="sep"></div>
+    <button class="btn" onclick="sendFeature('f483c659-b5e7-4dbc-bd91-2c9403e70ebd', 'start')">Power On</button>
+    <button class="btn" onclick="sendFeature('7311d43d-ab53-439e-a03a-8cb25f7ed526', 'start')">Log Off</button>
+    <button class="btn" onclick="sendFeature('4f7d98f0-395a-4fff-b968-e49b8d0f748c', 'start')">Reboot</button>
+    <button class="btn danger" onclick="sendFeature('6f5a27a0-0e2f-496e-afcc-7aae62eede10', 'start')">Power Down</button>
+    <input id="fileInput" type="file" class="hidden" onchange="uploadDistributeFile(event)" />
+  </div>
+
+  <div id="monitorFilterBar" class="filterbar">
+    <input id="searchInput" placeholder="Filter by PC name, user, IP, or location..." style="min-width:250px;" oninput="renderGrid()" />
+    <div id="locationPills" class="row" style="margin:0;"></div>
+    <span style="margin-left:auto; font-size:11px; color:var(--muted); display:flex; align-items:center; gap:6px;">
+      Card Size <input type="range" min="190" max="460" value="290" oninput="document.documentElement.style.setProperty('--card-w', this.value + 'px')" />
+    </span>
+  </div>
+
+  <main>
+    <section id="tab-monitor">
+      <div id="emptyMonitor" class="panel-box" style="text-align:center; padding:44px;">
+        <h3 style="justify-content:center;">No Student Endpoints Connected</h3>
+        <p style="color:var(--muted); font-size:13px; max-width:580px; margin:8px auto;">
+          Go to <b>Keys &amp; Onboarding</b> to generate a 4096-bit RSA key (or import an existing Veyon key), download a <code>.veyonauth</code> file, and run <code>amuran-agent.exe</code> in the same folder on any Student PC.
+        </p>
+        <div class="row" style="justify-content:center; margin-top:16px;">
+          <button class="btn primary" onclick="switchTab('keys')">Setup Keys &amp; Onboarding</button>
+          <button class="btn" onclick="switchTab('network')">Scan LAN / Configure Relay</button>
+        </div>
+      </div>
+      <div id="computerGrid" class="grid"></div>
+    </section>
+
+    <section id="tab-keys" class="hidden">
+      <div class="panel-box">
+        <h3>1. Generate New 4096-bit RSA Key Pair (Veyon PEM Compatible)</h3>
+        <div class="row">
+          <input id="newKeyName" placeholder="Key name (e.g. classroom1)" />
+          <button class="btn primary" onclick="generateKey()">Generate 4096-bit RSA Pair</button>
+          <button class="btn" onclick="importSystemKeys()">Import Real Veyon Keys (C:\ProgramData\Veyon\keys)</button>
+          <button class="btn" onclick="copyRoomId()">Copy Room ID (for Co-Master)</button>
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <h3>2. Import Real Veyon .PEM Key File</h3>
+        <div class="row">
+          <input id="importKeyName" placeholder="Key name" />
+          <input type="file" accept=".pem" onchange="loadPemFile(event)" />
+          <button class="btn primary" onclick="importPem()">Import PEM</button>
+        </div>
+        <textarea id="importPemText" rows="4" placeholder="Paste -----BEGIN PRIVATE KEY----- or -----BEGIN PUBLIC KEY----- PEM here..."></textarea>
+      </div>
+
+      <div class="panel-box">
+        <h3>3. Installed Authentication Keys</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Type</th><th>Bits</th><th>SHA-256 Fingerprint</th><th>Actions</th></tr></thead>
+          <tbody id="keysTable"></tbody>
+        </table></div>
+      </div>
+
+      <div class="panel-box">
+        <h3>4. Create Student Onboarding Document (.veyonauth) — Dual-Master Supported</h3>
+        <p style="color:var(--muted); font-size:12px; margin-top:0;">
+          Bundle your Primary Master public key plus an optional <b>Co-Master</b> public key so two teachers/admins can monitor and control the same PC simultaneously with independent E2EE sessions.
+        </p>
+        <div class="row">
+          <input id="docKeyName" placeholder="Primary Key (default: active)" />
+          <input id="docRelayUrl" placeholder="Relay URL (e.g. wss://... or ws://127.0.0.1:8443)" style="min-width:250px;" />
+          <input id="docLocation" placeholder="Classroom / Location" value="Lab-01" />
+        </div>
+        <div class="row">
+          <input id="docCoMasterName" placeholder="Optional Co-Master Key Name" />
+          <input type="file" accept=".pem" onchange="loadCoMasterPem(event)" title="Optional Co-Master Public PEM" />
+          <button class="btn primary" onclick="createOnboardingDoc()">Create &amp; Download .veyonauth</button>
+        </div>
+        <textarea id="docCoMasterPem" rows="3" placeholder="(Optional) Paste Co-Master Public Key PEM here if allowing a second Master..."></textarea>
+        <textarea id="docPreview" rows="6" readonly placeholder="Generated .veyonauth document JSON will appear here..." style="margin-top:8px;"></textarea>
+      </div>
+    </section>
+
+    <section id="tab-network" class="hidden">
+      <div class="panel-box">
+        <h3>WAN Cross-ISP Relay Configuration</h3>
+        <div class="row">
+          <input id="relayUrlInput" placeholder="ws://127.0.0.1:8443" style="min-width:280px;" />
+          <input id="roomIdInput" placeholder="Shared Room ID (for Co-Master)" style="min-width:260px;" />
+          <button class="btn primary" onclick="saveRelay()">Save &amp; Connect</button>
+          <button class="btn" onclick="copyRoomId()">Copy Room ID</button>
+        </div>
+      </div>
+
+      <div class="panel-box">
+        <h3>LAN / Tailscale Direct Endpoints &amp; Auto-Discovery</h3>
+        <div class="row">
+          <input id="compName" placeholder="PC Name (e.g. Lab-PC-01)" />
+          <input id="compHost" placeholder="LAN IP or Tailscale 100.x.y.z" />
+          <input id="compPort" type="number" value="12100" style="width:85px;" />
+          <input id="compMac" placeholder="MAC (for WOL)" />
+          <button class="btn primary" onclick="addComputer()">Add &amp; Connect</button>
+          <button class="btn" onclick="scanLAN()">Scan LAN (UDP :12101)</button>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Host</th><th>Port</th><th>MAC</th><th>Action</th></tr></thead>
+          <tbody id="dirTable"></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <section id="tab-security" class="hidden">
+      <div class="panel-box">
+        <h3>AMURAN Monitor — Live Security Posture &amp; Anti-Hijack Controls</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Security Layer</th><th>Mechanism Enforced</th><th>Status</th></tr></thead>
+          <tbody id="auditTable"></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <div class="workspace-watermark">AMURAN MONITOR · BK</div>
+  </main>
+
+  <footer>
+    <span>AMURAN Monitor v2.0 · Reference Architecture: <a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);text-decoration:none;">Veyon (GPLv2)</a></span>
+    <span class="bk-watermark">DEVELOPED BY BK</span>
+  </footer>
+
+  <!-- REMOTE VIEW / CONTROL MODAL -->
+  <div id="remoteModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-header">
+        <span id="remoteTitle" style="font-weight:700;">Remote View</span>
+        <button class="btn danger" onclick="closeRemote()">Close</button>
+      </div>
+      <div class="modal-body">
+        <img id="remoteImg" tabindex="0" />
+      </div>
+    </div>
+  </div>
+
+  <!-- ABOUT / LEGAL ATTRIBUTION MODAL -->
+  <div id="aboutModal" class="modal-backdrop">
+    <div class="modal" style="max-width:600px;">
+      <div class="modal-header">
+        <span style="font-weight:700;">About AMURAN Monitor v2.0</span>
+        <button class="btn" onclick="document.getElementById('aboutModal').classList.remove('open')">Close</button>
+      </div>
+      <div style="padding:20px; font-size:13px; line-height:1.6;">
+        <div class="row" style="margin-bottom:14px;">
+          <img src="/assets/amuran-logo.png" style="width:48px;height:48px;border-radius:10px;" />
+          <div>
+            <div style="font-size:16px;font-weight:700;">AMURAN Monitor v2.0</div>
+            <div style="color:var(--muted);">Acting Developer: <b style="color:var(--accent);">BK</b></div>
+          </div>
+        </div>
+        <p>AMURAN Monitor is a clean-room Go + Web UI reimplementation of classroom monitoring and management software inspired by and compatible with <b>Veyon</b> (<a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);">github.com/veyon/veyon</a>, GPLv2).</p>
+        <p><b>Added Features Beyond Veyon:</b></p>
+        <ul style="color:var(--muted); margin-top:4px;">
+          <li>Cross-ISP WAN Reverse-Tunnel Relay (no port forwarding or VPN required)</li>
+          <li>ECDH P-256 + AES-256-GCM End-to-End Encrypted Sessions &amp; Anti-Replay</li>
+          <li>Dual-Master (Primary Master + Co-Master) Simultaneous Monitoring</li>
+          <li>One-File <code>.veyonauth</code> Student Auto-Onboarding</li>
+          <li>Anti-Trojan Executable Upload Guard &amp; 3-Attempt Auth Lockout</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

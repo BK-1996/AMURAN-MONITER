@@ -1,0 +1,26 @@
+AMURAN MONITOR v2.0 — SECURITY & ANTI-HIJACK ARCHITECTURE
+Acting Developer: BK
+
+1. CRYPTOGRAPHIC AUTHENTICATION (RSA-4096 + 128-BYTE CHALLENGE)
+   - Compatible with Veyon 4096-bit RSA PKCS#8 / PKIX PEM keys.
+   - On connection, Student Agent generates 128 cryptographic random bytes
+     and an ephemeral ECDH P-256 keypair.
+   - Master signs SHA-256(challenge || agentECDH || masterECDH || masterID)
+     with its 4096-bit RSA private key.
+   - Agent verifies signature against its allowlist of authorized Master and
+     Co-Master public keys. Unknown keys are rejected; 3 failures = 60s lockout.
+
+2. END-TO-END ENCRYPTION & ANTI-REPLAY (ECDH P-256 + AES-256-GCM)
+   - Both sides derive a unique 256-bit AES-GCM session key.
+   - Every message uses direction-tagged 96-bit nonces with strictly increasing
+     uint64 sequence numbers. Replayed or out-of-order packets are dropped.
+   - Screen frames are ONLY captured and encrypted for authenticated Masters.
+   - The WAN Relay cannot read screen pixels or inject commands.
+
+3. ANTI-TROJAN / ANTI-RANSOMWARE PROTECTIONS
+   - Fail-closed startup: Agent refuses all remote actions with 0 keys.
+   - File Transfer (DistributeFiles) enforces filepath.Base sanitization,
+     a 25 MB limit, and blocks executable/script extensions (.exe, .dll,
+     .bat, .cmd, .ps1, .vbs, .js, .scr, .msi, .hta, .reg).
+   - Optional --read-only flag disables all remote input, app execution,
+     and power commands while allowing live classroom monitoring.
