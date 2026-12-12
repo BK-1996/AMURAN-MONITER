@@ -99,7 +99,12 @@ function connectWS() {
       const f = env.payload;
       state.frames[f.agent_id] = `data:image/jpeg;base64,${f.data_b64}`;
       const img = document.getElementById(`img-${f.agent_id}`);
-      if (img) img.src = state.frames[f.agent_id];
+      const wait = document.getElementById(`wait-${f.agent_id}`);
+      if (img) {
+        img.src = state.frames[f.agent_id];
+        img.classList.remove('hidden');
+        if (wait) wait.classList.add('hidden');
+      }
       if (state.remoteAgentId === f.agent_id) {
         document.getElementById('remoteImg').src = state.frames[f.agent_id];
       }
@@ -158,39 +163,80 @@ function renderGrid() {
 
   document.getElementById('emptyMonitor').classList.toggle('hidden', allList.length > 0);
   const grid = document.getElementById('computerGrid');
-  grid.innerHTML = '';
+
+  // Remove cards no longer visible
+  const visibleIds = new Set(list.map(a => a.id));
+  Array.from(grid.children).forEach(ch => {
+    if (!visibleIds.has(ch.dataset.id)) ch.remove();
+  });
+
   for (const a of list) {
-    const card = document.createElement('div');
-    card.className = 'card' + (state.selected.has(a.id) ? ' selected' : '');
-    card.onclick = () => {
-      if (state.selected.has(a.id)) state.selected.delete(a.id);
-      else state.selected.add(a.id);
-      renderGrid();
-    };
-    card.ondblclick = () => {
-      state.selected.clear();
-      state.selected.add(a.id);
-      openRemote('control');
-    };
-    const src = state.frames[a.id] || '';
+    let card = grid.querySelector(`.card[data-id="${CSS.escape(a.id)}"]`);
     const mastersCount = (a.active_masters || []).length;
     const masterTag = mastersCount > 1 ? ` · ${mastersCount} Masters` : '';
-    card.innerHTML = `
-      <div class="card-screen">
-        ${src ? `<img id="img-${a.id}" src="${src}" />` : `<span style="color:#4B6356;font-size:12px;">Awaiting encrypted stream...</span>`}
-        <span class="loc-pill">${a.location || 'Classroom'}</span>
-        <span class="e2ee-pill">AES-256-GCM${masterTag}</span>
-      </div>
-      <div class="card-meta">
-        <div>
-          <div class="card-title"><span class="status-dot ${a.online ? 'on' : 'off'}"></span>${a.hostname || a.id}</div>
-          <div class="card-sub">${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}</div>
+    const src = state.frames[a.id] || '';
+
+    if (!card) {
+      card = document.createElement('div');
+      card.dataset.id = a.id;
+      card.className = 'card' + (state.selected.has(a.id) ? ' selected' : '');
+      card.onclick = () => {
+        if (state.selected.has(a.id)) state.selected.delete(a.id);
+        else state.selected.add(a.id);
+        card.classList.toggle('selected', state.selected.has(a.id));
+      };
+      card.ondblclick = (ev) => {
+        ev.stopPropagation();
+        state.selected.clear();
+        state.selected.add(a.id);
+        card.classList.add('selected');
+        openRemote('control');
+      };
+      card.innerHTML = `
+        <div class="card-screen">
+          <img id="img-${a.id}" class="${src ? '' : 'hidden'}" src="${src}" />
+          <span id="wait-${a.id}" class="${src ? 'hidden' : ''}" style="color:#4B6356;font-size:12px;">Awaiting encrypted stream...</span>
+          <span class="loc-pill" id="loc-${a.id}">${a.location || 'Classroom'}</span>
+          <span class="e2ee-pill" id="e2ee-${a.id}">AES-256-GCM${masterTag}</span>
         </div>
-        <span class="badge">${(a.connection_mode || 'lan').toUpperCase()}</span>
-      </div>
-    `;
-    grid.appendChild(card);
+        <div class="card-meta">
+          <div>
+            <div class="card-title"><span id="dot-${a.id}" class="status-dot ${a.online ? 'on' : 'off'}"></span><span id="host-${a.id}">${a.hostname || a.id}</span></div>
+            <div class="card-sub" id="sub-${a.id}">${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}</div>
+          </div>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <span class="badge" id="mode-${a.id}">${(a.connection_mode || 'lan').toUpperCase()}</span>
+            <button class="btn primary" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); quickControl('${a.id}')">Control</button>
+          </div>
+        </div>
+      `;
+      grid.appendChild(card);
+    } else {
+      card.classList.toggle('selected', state.selected.has(a.id));
+      const dot = document.getElementById(`dot-${a.id}`);
+      if (dot) dot.className = 'status-dot ' + (a.online ? 'on' : 'off');
+      const e2 = document.getElementById(`e2ee-${a.id}`);
+      if (e2) e2.textContent = `AES-256-GCM${masterTag}`;
+      const loc = document.getElementById(`loc-${a.id}`);
+      if (loc) loc.textContent = a.location || 'Classroom';
+      const sub = document.getElementById(`sub-${a.id}`);
+      if (sub) sub.textContent = `${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}`;
+      const img = document.getElementById(`img-${a.id}`);
+      const wait = document.getElementById(`wait-${a.id}`);
+      if (img && src) {
+        img.src = src;
+        img.classList.remove('hidden');
+        if (wait) wait.classList.add('hidden');
+      }
+    }
   }
+}
+
+function quickControl(id) {
+  state.selected.clear();
+  state.selected.add(id);
+  renderGrid();
+  openRemote('control');
 }
 
 function selectAll() {
@@ -276,8 +322,18 @@ function updateRemoteHeader() {
   document.getElementById('remoteImg').style.cursor = isCtrl && !state.inputPaused ? 'crosshair' : 'default';
 }
 function openRemote(mode) {
-  const ids = Array.from(state.selected);
-  if (ids.length === 0) { toast('Select a computer first'); return; }
+  let ids = Array.from(state.selected);
+  if (ids.length === 0) {
+    const allIds = Object.keys(state.agents);
+    if (allIds.length === 1) {
+      state.selected.add(allIds[0]);
+      ids = [allIds[0]];
+      renderGrid();
+    } else {
+      toast('Select a computer first');
+      return;
+    }
+  }
   state.remoteAgentId = ids[0];
   state.remoteMode = mode;
   state.inputPaused = false;

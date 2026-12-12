@@ -192,6 +192,18 @@ func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 			ms.agents[info.ID] = &info
 			ms.lastSeenAt[info.ID] = time.Now()
 			_, hasSess := ms.agentSess[info.ID]
+			masterAuthedOnAgent := false
+			for _, am := range info.ActiveMasters {
+				if am.MasterID == ms.cfg.MasterID {
+					masterAuthedOnAgent = true
+					break
+				}
+			}
+			if hasSess && !masterAuthedOnAgent && time.Since(ms.lastAuthReq[info.ID]) > 3*time.Second {
+				// Agent reconnected and wiped its old session; drop stale Master session so we re-auth immediately
+				delete(ms.agentSess, info.ID)
+				hasSess = false
+			}
 			canReq := !hasSess && time.Since(ms.lastAuthReq[info.ID]) > 3*time.Second
 			if canReq {
 				ms.lastAuthReq[info.ID] = time.Now()

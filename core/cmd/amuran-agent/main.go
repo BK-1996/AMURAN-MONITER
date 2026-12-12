@@ -566,7 +566,13 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 			}
 			a.mu.Lock()
 			sess, ok := a.sessions[pkt.SessionID]
-			if !ok || sess.Conn != conn || pkt.Seq <= sess.RecvSeq {
+			if !ok || sess.Conn != conn {
+				a.mu.Unlock()
+				// Session unknown or expired on Agent: trigger fresh challenge so Master auto-recovers
+				sendChallenge(env.From)
+				continue
+			}
+			if pkt.Seq <= sess.RecvSeq {
 				a.mu.Unlock()
 				continue
 			}

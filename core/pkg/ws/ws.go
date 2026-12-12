@@ -31,11 +31,12 @@ const (
 
 // Conn is a minimal, thread-safe RFC 6455 WebSocket connection using only Go stdlib.
 type Conn struct {
-	netConn  net.Conn
-	br       *bufio.Reader
-	isClient bool
-	writeMu  sync.Mutex
-	closed   bool
+	netConn     net.Conn
+	br          *bufio.Reader
+	isClient    bool
+	writeMu     sync.Mutex
+	closed      bool
+	readTimeout time.Duration
 }
 
 func computeAcceptKey(key string) string {
@@ -153,7 +154,21 @@ func DialTimeout(rawURL string, timeout time.Duration) (*Conn, error) {
 }
 
 func (c *Conn) SetReadDeadline(t time.Time) error {
+	if !t.IsZero() {
+		d := time.Until(t)
+		if d > 0 {
+			c.readTimeout = d
+		}
+	} else {
+		c.readTimeout = 0
+	}
 	return c.netConn.SetReadDeadline(t)
+}
+
+func (c *Conn) refreshReadDeadline() {
+	if c.readTimeout > 0 {
+		_ = c.netConn.SetReadDeadline(time.Now().Add(c.readTimeout))
+	}
 }
 
 func (c *Conn) WritePing() error {
@@ -276,16 +291,20 @@ func (c *Conn) ReadMessage() (byte, []byte, error) {
 		case OpClose:
 			return OpClose, nil, io.EOF
 		case OpPing:
+			c.refreshReadDeadline()
 			c.writeMu.Lock()
 			_ = c.writeFrameLocked(OpPong, payload)
 			c.writeMu.Unlock()
 			continue
 		case OpPong:
+			c.refreshReadDeadline()
 			continue
 		case OpText, OpBinary:
+			c.refreshReadDeadline()
 			msgOp = op
 			msg = append(msg, payload...)
 		case OpContinuation:
+			c.refreshReadDeadline()
 			msg = append(msg, payload...)
 		}
 		if fin {
