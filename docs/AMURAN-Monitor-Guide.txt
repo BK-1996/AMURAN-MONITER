@@ -42,7 +42,7 @@ Click the "Keys & Onboarding" tab at the top:
       is already installed on your PC, OR upload any ".pem" key file in box 2.
 
 --------------------------------------------------------------------------------
-STEP 3: CREATE THE STUDENT CONNECT FILE (.veyonauth)
+STEP 3: CREATE THE STUDENT CONNECT FILE (.veyonauth) WITH IMPORT PASSWORD
 --------------------------------------------------------------------------------
 Still in "Keys & Onboarding", scroll to box 4:
   1. Key name: leave blank (uses your Active key) or enter "class1".
@@ -51,21 +51,50 @@ Still in "Keys & Onboarding", scroll to box 4:
      - Across different ISPs: run bin\amuran-relay.exe on a public server
        or tunnel (Cloudflare Tunnel / ngrok) and paste that wss://... address.
   3. Location: enter a room name (example: Lab-01).
-  4. Click "Create & Download .veyonauth".
+  4. Import & Uninstall Password (recommended): enter a Master password here.
+     The .veyonauth file is encrypted with AES-256-GCM + PBKDF2-SHA256, and
+     students will need this password to import the key or uninstall offline.
+  5. Default Network Mode: leave on "Default: Any Network (WAN + LAN + Tailscale)"
+     or choose "LAN Only" (you can also toggle this live anytime on the toolbar).
+  6. Click "Create & Download .veyonauth".
      This saves a file like "class1.veyonauth" in your Downloads folder.
 
 --------------------------------------------------------------------------------
-STEP 4: CONNECT A STUDENT PC (1 COMMAND)
+STEP 4: AUTOMATED STUDENT PC SETUP (BACKGROUND + AUTO-STARTUP)
 --------------------------------------------------------------------------------
-1. Copy TWO files to the Student PC:
+1. Copy TWO files into a folder on the Student PC:
      - bin\amuran-agent.exe
      - class1.veyonauth
-2. Open PowerShell / Command Prompt on the Student PC and run:
-     amuran-agent.exe --import class1.veyonauth
+2. Double-click amuran-agent.exe --background (or run once in terminal):
+     amuran-agent.exe --import class1.veyonauth --background
 
-Done! The Student PC imports the key, locks onto your Relay/Room, and
-immediately appears on your "Monitoring" screen.
-(From then on, just run "amuran-agent.exe" — it remembers everything.)
+What happens automatically after entering the Import Password once:
+  * It decrypts the Master public key, saves encrypted settings, and connects
+    over ANY available network (WAN Relay, Tailscale, or local LAN) by default.
+  * It registers Windows auto-startup (HKCU\...\Run\AMURANAgent) so AMURAN
+    starts silently every time Windows starts or reboots.
+  * It runs with low RAM (<64 MB cap) and low CPU (dirty-frame capture skip) in
+    a supervised background watchdog that automatically recovers if interrupted,
+    until the Master clicks "Stop Agent" or approves uninstall.
+
+--------------------------------------------------------------------------------
+NETWORK TOGGLE, STOP AGENT & UNINSTALL PERMISSION GUARD
+--------------------------------------------------------------------------------
+- Any Network vs LAN Only:
+  Select any Student PC(s) on the Monitoring toolbar and click "Any Network"
+  (WAN Relay + LAN + Tailscale) or "LAN Only" to switch connection mode live.
+- Stop Student Agent:
+  Click "Stop Agent" on the toolbar to authorize the Student PC to exit cleanly
+  and remove its automatic Windows startup entry.
+- Protected Uninstaller (amuran-uninstall.exe):
+  Running amuran-uninstall.exe automatically requests live permission from the
+  connected Master Console (popping up Approve/Deny in your Master browser UI),
+  or requires the Master Import/Admin Password if the Master is offline.
+- Optional IT Admin Windows Logon Task & Reboot Recovery:
+  Run docs\Deploy-Student-Service.ps1 as Administrator in a lab to configure
+  Windows Firewall rules and an ONLOGON Task Scheduler recovery job.
+  (Note: A full Windows "Reset this PC - Remove everything" wipes user apps;
+  re-run Deploy-Student-Service.ps1 or your lab provisioning script after a wipe.)
 
 --------------------------------------------------------------------------------
 STEP 5: HOW TWO PEOPLE CAN MONITOR THE SAME PC (PRIMARY MASTER + CO-MASTER)

@@ -3,6 +3,8 @@
 package win32
 
 import (
+	"fmt"
+	"os"
 	"testing"
 	"unsafe"
 )
@@ -30,5 +32,21 @@ func TestDirtyFrameSkipReducesWork(t *testing.T) {
 	}
 	if changed2 && len(b2) > 0 {
 		t.Log("screen changed dynamically during test (normal if animations running)")
+	}
+}
+
+func TestAcquireSingleInstanceMutex(t *testing.T) {
+	name := fmt.Sprintf(`Local\AMURANTestMutex_%d`, os.Getpid())
+	h, ok := AcquireSingleInstanceMutex(name)
+	if !ok || h == 0 {
+		t.Fatalf("expected initial mutex acquisition to succeed")
+	}
+	defer ReleaseMutexHandle(h)
+
+	if h2, ok2 := AcquireSingleInstanceMutex(name); ok2 || h2 != 0 {
+		if h2 != 0 {
+			ReleaseMutexHandle(h2)
+		}
+		t.Fatalf("expected duplicate mutex acquisition to fail")
 	}
 }

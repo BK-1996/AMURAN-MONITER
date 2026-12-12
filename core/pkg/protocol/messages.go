@@ -2,7 +2,8 @@ package protocol
 
 import "encoding/json"
 
-// FeatureUIDs matching Veyon's feature registry (https://github.com/veyon/veyon).
+// FeatureUIDs matching Veyon's feature registry (https://github.com/veyon/veyon)
+// plus AMURAN Monitor lifecycle & network-mode extensions.
 const (
 	FeatureMonitoringMode            = "edad8259-b4ef-4ca5-90e6-f238d0fda694"
 	FeatureRemoteView                = "a18e545b-1321-4d4e-ac34-adc421c6e9c8"
@@ -30,10 +31,15 @@ const (
 	FeatureIdentifyUser              = "7310707d-3918-460d-a949-b060bcc4074e"
 	FeatureQueryActiveFeatures       = "a0a96fba-425d-414a-aaf4-352b76d7c4f3"
 	FeatureQueryApplicationVersion   = "58f5d5d5-9929-48f4-a995-f221c150ae26"
+
+	// AMURAN Monitor extensions
+	FeatureStopAgent         = "c8e12a90-4a11-4f5c-b9e2-119988776601"
+	FeatureSwitchNetworkMode = "c8e12a90-4a11-4f5c-b9e2-119988776602"
+	FeatureApprovePermission = "c8e12a90-4a11-4f5c-b9e2-119988776603"
 )
 
 type Envelope struct {
-	Type      string          `json:"type"` // register, auth_request, auth_challenge, auth_response, auth_result, encrypted, heartbeat, agent_offline
+	Type      string          `json:"type"`
 	From      string          `json:"from,omitempty"`
 	To        string          `json:"to,omitempty"`
 	Room      string          `json:"room,omitempty"`
@@ -60,13 +66,15 @@ type AgentInfo struct {
 	KeyName         string             `json:"key_name"`
 	KeyFingerprint  string             `json:"key_fingerprint"`
 	Location        string             `json:"location"`
-	ConnectionMode  string             `json:"connection_mode"` // "lan" | "relay" | "tailscale"
+	ConnectionMode  string             `json:"connection_mode"`
+	NetworkMode     string             `json:"network_mode,omitempty"` // "auto" | "lan_only"
 	ScreenWidth     int                `json:"screen_width"`
 	ScreenHeight    int                `json:"screen_height"`
 	Locked          bool               `json:"locked"`
 	DemoActive      bool               `json:"demo_active"`
 	E2EEActive      bool               `json:"e2ee_active"`
 	ReadOnly        bool               `json:"read_only,omitempty"`
+	StartupEnabled  bool               `json:"startup_enabled,omitempty"`
 	AuthorizedCount int                `json:"authorized_count"`
 	ActiveMasters   []ActiveMasterInfo `json:"active_masters,omitempty"`
 	Online          bool               `json:"online"`
@@ -105,8 +113,24 @@ type EncryptedPacket struct {
 
 type FeatureCommand struct {
 	FeatureUID string                 `json:"feature_uid"`
-	Action     string                 `json:"action"` // "start" | "stop" | "query"
+	Action     string                 `json:"action"`
 	Arguments  map[string]interface{} `json:"arguments,omitempty"`
+}
+
+type PermissionRequest struct {
+	RequestID string `json:"request_id"`
+	AgentID   string `json:"agent_id"`
+	Hostname  string `json:"hostname"`
+	Username  string `json:"username"`
+	Action    string `json:"action"` // "uninstall" | "stop_agent"
+	Reason    string `json:"reason,omitempty"`
+	Timestamp string `json:"timestamp"`
+}
+
+type PermissionDecision struct {
+	RequestID string `json:"request_id"`
+	Approved  bool   `json:"approved"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type ScreenFrame struct {
@@ -119,7 +143,7 @@ type ScreenFrame struct {
 }
 
 type DemoFrame struct {
-	Mode      string `json:"mode"` // "fullscreen" | "window"
+	Mode      string `json:"mode"`
 	Width     int    `json:"width"`
 	Height    int    `json:"height"`
 	DataB64   string `json:"data_b64"`
@@ -135,7 +159,7 @@ type CollectedFile struct {
 }
 
 type InputEvent struct {
-	Kind    string  `json:"kind"` // mouse_move, mouse_down, mouse_up, mouse_wheel, key_down, key_up, text, key_combo
+	Kind    string  `json:"kind"`
 	X       float64 `json:"x,omitempty"`
 	Y       float64 `json:"y,omitempty"`
 	Button  string  `json:"button,omitempty"`

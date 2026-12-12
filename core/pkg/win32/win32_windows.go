@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"unicode/utf16"
@@ -15,10 +17,13 @@ import (
 )
 
 var (
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	comdlg32 = syscall.NewLazyDLL("comdlg32.dll")
 
+	procCreateMutexW           = kernel32.NewProc("CreateMutexW")
+	procCloseHandle            = kernel32.NewProc("CloseHandle")
 	procSetProcessDPIAware     = user32.NewProc("SetProcessDPIAware")
 	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
 	procGetDC                  = user32.NewProc("GetDC")
@@ -457,4 +462,108 @@ func OpenURL(urlStr string) error {
 
 func StartApp(appCmd string) error {
 	return exec.Command("cmd", "/c", "start", "", appCmd).Start()
+}
+
+// HiddenCmd prepares an exec.Cmd with CREATE_NO_WINDOW so helper tools never flash a console.
+func HiddenCmd(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	return cmd
+}
+
+// LaunchHiddenDetached starts an executable detached without a console window.
+func LaunchHiddenDetached(exePath string, args ...string) error {
+	cmd := exec.Command(exePath, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: 0x08000000 | 0x00000008, // CREATE_NO_WINDOW | DETACHED_PROCESS
+	}
+	return cmd.Start()
+}
+
+// AcquireSingleInstanceMutex creates a named Windows mutex to prevent duplicate agent processes.
+func AcquireSingleInstanceMutex(name string) (uintptr, bool) {
+	ptr, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return 0, true
+	}
+	h, _, lastErr := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(ptr)))
+	if h == 0 {
+		return 0, false
+	}
+	if errno, ok := lastErr.(syscall.Errno); ok && errno == 183 { // ERROR_ALREADY_EXISTS
+		_, _, _ = procCloseHandle.Call(h)
+		return 0, false
+	}
+	return h, true
+}
+
+// ReleaseMutexHandle closes a mutex handle acquired by AcquireSingleInstanceMutex.
+func ReleaseMutexHandle(handle uintptr) {
+	if handle != 0 {
+		_, _, _ = procCloseHandle.Call(handle)
+	}
+}
+
+// EnableStartupRunKey registers a standard per-user Windows Run startup entry.
+func EnableStartupRunKey(name, commandLine string) error {
+	out, err := HiddenCmd("reg", "add", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
+		"/v", name, "/t", "REG_SZ", "/d", commandLine, "/f").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// RemoveStartupRunKey removes a per-user Windows Run startup entry if present.
+func RemoveStartupRunKey(name string) error {
+	_ = HiddenCmd("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
+		"/v", name, "/f").Run()
+	return nil
+}
+
+// PromptPassword displays a masked Windows password prompt dialog and returns the entered text.
+func PromptPassword(title, promptText string) string {
+	script := `Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = $env:AMURAN_DLG_TITLE
+$f.Size = New-Object System.Drawing.Size(430, 185)
+$f.StartPosition = 'CenterScreen'
+$f.TopMost = $true
+$f.FormBorderStyle = 'FixedDialog'
+$f.MaximizeBox = $false
+$f.MinimizeBox = $false
+$l = New-Object System.Windows.Forms.Label
+$l.Location = New-Object System.Drawing.Point(14, 14)
+$l.Size = New-Object System.Drawing.Size(390, 38)
+$l.Text = $env:AMURAN_DLG_PROMPT
+$f.Controls.Add($l)
+$tb = New-Object System.Windows.Forms.TextBox
+$tb.Location = New-Object System.Drawing.Point(14, 56)
+$tb.Size = New-Object System.Drawing.Size(386, 24)
+$tb.UseSystemPasswordChar = $true
+$f.Controls.Add($tb)
+$ok = New-Object System.Windows.Forms.Button
+$ok.Location = New-Object System.Drawing.Point(234, 98)
+$ok.Size = New-Object System.Drawing.Size(80, 28)
+$ok.Text = 'OK'
+$ok.DialogResult = [System.Windows.Forms.DialogResult]::OK
+$f.AcceptButton = $ok
+$f.Controls.Add($ok)
+$cancel = New-Object System.Windows.Forms.Button
+$cancel.Location = New-Object System.Drawing.Point(320, 98)
+$cancel.Size = New-Object System.Drawing.Size(80, 28)
+$cancel.Text = 'Cancel'
+$cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+$f.CancelButton = $cancel
+$f.Controls.Add($cancel)
+$f.Add_Shown({ $tb.Select() })
+if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($tb.Text) }`
+	cmd := HiddenCmd("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script)
+	cmd.Env = append(os.Environ(), "AMURAN_DLG_TITLE="+title, "AMURAN_DLG_PROMPT="+promptText)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(string(out), "\r\n")
 }

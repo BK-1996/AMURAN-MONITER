@@ -255,6 +255,10 @@
     <button class="btn" onclick="sendFeature('7311d43d-ab53-439e-a03a-8cb25f7ed526', 'start')">Log Off</button>
     <button class="btn" onclick="sendFeature('4f7d98f0-395a-4fff-b968-e49b8d0f748c', 'start')">Reboot</button>
     <button class="btn danger" onclick="sendFeature('6f5a27a0-0e2f-496e-afcc-7aae62eede10', 'start')">Power Down</button>
+    <div class="sep"></div>
+    <button class="btn" onclick="switchNetworkMode('auto')" title="Allow Any Network (Cross-ISP WAN + LAN + Tailscale)">Any Network</button>
+    <button class="btn" onclick="switchNetworkMode('lan_only')" title="Switch selected PC(s) to Local LAN Only">LAN Only</button>
+    <button class="btn danger" onclick="stopStudentAgent()" title="Authorize Student PC Agent to stop and clear startup">Stop Agent</button>
     <input id="fileInput" type="file" class="hidden" onchange="uploadDistributeFile(event)" />
   </div>
 
@@ -319,6 +323,13 @@
           <input id="docKeyName" placeholder="Primary Key (default: active)" />
           <input id="docRelayUrl" placeholder="Relay URL (e.g. wss://... or ws://127.0.0.1:8443)" style="min-width:250px;" />
           <input id="docLocation" placeholder="Classroom / Location" value="Lab-01" />
+        </div>
+        <div class="row">
+          <input id="docImportPassword" type="password" placeholder="Import &amp; Uninstall Password (recommended)" style="min-width:260px;" />
+          <select id="docNetworkMode" title="Default Student Network Mode">
+            <option value="auto">Default: Any Network (WAN + LAN + Tailscale)</option>
+            <option value="lan_only">LAN Only</option>
+          </select>
         </div>
         <div class="row">
           <input id="docCoMasterName" placeholder="Optional Co-Master Key Name" />
@@ -399,6 +410,30 @@
       <div class="modal-body" style="flex-direction:column; gap:6px;">
         <img id="remoteImg" tabindex="0" style="outline:none;" />
         <span style="font-size:11px; color:var(--muted);">Click inside the screen area to focus keyboard &amp; mouse input. Scroll wheel and Unicode typing are supported.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- MASTER PERMISSION REQUEST MODAL -->
+  <div id="permModal" class="modal-backdrop">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-header">
+        <span style="font-weight:700; color:#FCA5A5;">Master Permission Required</span>
+        <span id="permCountBadge" class="badge warn">1 Pending</span>
+      </div>
+      <div style="padding:20px; font-size:13px; line-height:1.6;">
+        <p style="margin-top:0;">A Student PC is requesting permission to perform a protected action:</p>
+        <div style="background:#101915;border:1px solid #1B2B23;border-radius:8px;padding:12px;margin-bottom:14px;">
+          <div><b>Computer:</b> <span id="permHost">-</span></div>
+          <div><b>User:</b> <span id="permUser">-</span></div>
+          <div><b>Requested Action:</b> <span id="permAction" style="color:#FBBF24;font-weight:700;">-</span></div>
+          <div><b>Reason:</b> <span id="permReason">-</span></div>
+          <div style="color:var(--muted);font-size:11px;margin-top:4px;">Request ID: <code id="permReqId">-</code></div>
+        </div>
+        <div class="row" style="justify-content:flex-end; margin:0;">
+          <button class="btn danger" onclick="respondPermission(false)">Deny Request</button>
+          <button class="btn primary" onclick="respondPermission(true)">Approve Permission</button>
+        </div>
       </div>
     </div>
   </div>

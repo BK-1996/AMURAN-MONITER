@@ -69,8 +69,9 @@ type masterServer struct {
 	frames      map[string]*protocol.ScreenFrame
 	lanConns    map[string]*ws.Conn
 	agentSess   map[string]*agentSession
-	pendingECDH map[string]pendingMasterECDH
-	relayConn   *ws.Conn
+	pendingECDH  map[string]pendingMasterECDH
+	permRequests map[string]protocol.PermissionRequest
+	relayConn    *ws.Conn
 	uiMu        sync.Mutex
 	uiConns     map[*ws.Conn]bool
 
@@ -89,8 +90,9 @@ func newMasterServer(ks *crypto.KeyStore, cfgPath string) *masterServer {
 		frames:      make(map[string]*protocol.ScreenFrame),
 		lanConns:    make(map[string]*ws.Conn),
 		agentSess:   make(map[string]*agentSession),
-		pendingECDH: make(map[string]pendingMasterECDH),
-		uiConns:     make(map[*ws.Conn]bool),
+		pendingECDH:  make(map[string]pendingMasterECDH),
+		permRequests: make(map[string]protocol.PermissionRequest),
+		uiConns:      make(map[*ws.Conn]bool),
 		demoTargets: make(map[string]bool),
 	}
 	ms.loadConfig()
@@ -338,6 +340,15 @@ func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 			var cf protocol.CollectedFile
 			if err := json.Unmarshal(plain, &cf); err == nil {
 				ms.broadcastUI("collected_file", cf)
+			}
+		case "permission_request":
+			var pr protocol.PermissionRequest
+			if err := json.Unmarshal(plain, &pr); err == nil {
+				ms.mu.Lock()
+				ms.permRequests[pr.RequestID] = pr
+				ms.mu.Unlock()
+				ms.broadcastUI("permission_request", pr)
+				log.Printf("[audit] permission_request from %s (%s): action=%s", pr.Hostname, pr.AgentID, pr.Action)
 			}
 		}
 	}
@@ -803,14 +814,16 @@ func main() {
 
 	mux.HandleFunc("/api/onboarding/create", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			KeyName      string `json:"key_name"`
-			CoMasterName string `json:"comaster_name"`
-			CoMasterPEM  string `json:"comaster_pem"`
-			RelayURL     string `json:"relay_url"`
-			MasterHost   string `json:"master_host"`
-			MasterPort   int    `json:"master_port"`
-			TailscaleIP  string `json:"tailscale_ip"`
-			Location     string `json:"location"`
+			KeyName        string `json:"key_name"`
+			CoMasterName   string `json:"comaster_name"`
+			CoMasterPEM    string `json:"comaster_pem"`
+			RelayURL       string `json:"relay_url"`
+			MasterHost     string `json:"master_host"`
+			MasterPort     int    `json:"master_port"`
+			TailscaleIP    string `json:"tailscale_ip"`
+			Location       string `json:"location"`
+			NetworkMode    string `json:"network_mode"`
+			ImportPassword string `json:"import_password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -824,6 +837,9 @@ func main() {
 		}
 		if body.TailscaleIP == "" {
 			body.TailscaleIP = detectLocalTailscaleIP()
+		}
+		if body.NetworkMode != "lan_only" {
+			body.NetworkMode = "auto"
 		}
 		var coMasters []crypto.AuthorizedMaster
 		if body.CoMasterPEM != "" {
@@ -846,12 +862,68 @@ func main() {
 			}
 		}
 
-		doc, err := ks.CreateOnboardingDocument(body.KeyName, body.RelayURL, body.MasterHost, body.MasterPort, body.TailscaleIP, body.Location, coMasters...)
+		doc, err := ks.CreateProtectedOnboardingDocument(
+			body.KeyName, body.RelayURL, body.MasterHost, body.MasterPort,
+			body.TailscaleIP, body.Location, body.NetworkMode, body.ImportPassword, coMasters...,
+		)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, doc)
+	})
+
+	mux.HandleFunc("/api/permissions", func(w http.ResponseWriter, r *http.Request) {
+		ms.mu.RLock()
+		defer ms.mu.RUnlock()
+		var list []protocol.PermissionRequest
+		for _, pr := range ms.permRequests {
+			list = append(list, pr)
+		}
+		writeJSON(w, 200, map[string]interface{}{"requests": list})
+	})
+
+	mux.HandleFunc("/api/permission", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			writeJSON(w, 405, map[string]string{"error": "POST required"})
+			return
+		}
+		var body struct {
+			AgentID   string `json:"agent_id"`
+			RequestID string `json:"request_id"`
+			Approved  bool   `json:"approved"`
+			Reason    string `json:"reason"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.AgentID == "" || body.RequestID == "" {
+			writeJSON(w, 400, map[string]string{"error": "agent_id and request_id are required"})
+			return
+		}
+		cmd := protocol.FeatureCommand{
+			FeatureUID: protocol.FeatureApprovePermission,
+			Action:     "start",
+			Arguments: map[string]interface{}{
+				"request_id": body.RequestID,
+				"approved":   body.Approved,
+				"reason":     body.Reason,
+			},
+		}
+		if err := ms.sendToAgent(body.AgentID, "feature", cmd); err != nil {
+			writeJSON(w, 404, map[string]string{"error": err.Error()})
+			return
+		}
+		ms.mu.Lock()
+		delete(ms.permRequests, body.RequestID)
+		ms.mu.Unlock()
+		ms.broadcastUI("permission_resolved", map[string]interface{}{
+			"request_id": body.RequestID,
+			"agent_id":   body.AgentID,
+			"approved":   body.Approved,
+		})
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "approved": body.Approved})
 	})
 
 	mux.HandleFunc("/api/config/relay", func(w http.ResponseWriter, r *http.Request) {

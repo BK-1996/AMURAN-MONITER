@@ -5,9 +5,11 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -28,11 +30,11 @@ const (
 	VeyonRSAKeyBits = 4096
 	// VeyonChallengeSize matches CryptoCore::generateChallenge() 0x80 (128 bytes) in veyon-core.dll.
 	VeyonChallengeSize = 128
+	pbkdf2Iterations   = 100000
 )
 
 var validKeyNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
-// KeyInfo describes an installed authentication key.
 type KeyInfo struct {
 	Name        string `json:"name"`
 	Type        string `json:"type"` // "private" | "public"
@@ -43,7 +45,6 @@ type KeyInfo struct {
 	CreatedAt   string `json:"created_at,omitempty"`
 }
 
-// AuthorizedMaster represents a Master or Co-Master allowed to monitor/control an Agent.
 type AuthorizedMaster struct {
 	KeyName      string `json:"key_name"`
 	Role         string `json:"role"` // "primary_master" | "co_master"
@@ -51,14 +52,21 @@ type AuthorizedMaster struct {
 	Fingerprint  string `json:"fingerprint"`
 }
 
-// OnboardingDocument (.veyonauth) bundles Primary Master + optional Co-Master public keys
-// along with WAN Relay / Tailscale / LAN connection info for zero-conf auto-connect.
+// OnboardingDocument (.veyonauth) bundles Primary Master + optional Co-Master public keys,
+// network mode ("auto" any-network default or "lan_only"), and admin unlock hash.
+// When created with an Import Password, EncryptedPayload protects the keys with PBKDF2-SHA256 + AES-256-GCM.
 type OnboardingDocument struct {
 	Version           int                `json:"version"`
 	Format            string             `json:"format"`
 	KeyName           string             `json:"key_name"`
-	PublicKeyPEM      string             `json:"public_key_pem"`
-	Fingerprint       string             `json:"fingerprint"`
+	Location          string             `json:"location,omitempty"`
+	NetworkMode       string             `json:"network_mode,omitempty"` // "auto" (default: Any Network) | "lan_only"
+	PasswordProtected bool               `json:"password_protected,omitempty"`
+	SaltB64           string             `json:"salt_b64,omitempty"`
+	EncryptedPayload  string             `json:"encrypted_payload,omitempty"`
+	AdminHashB64      string             `json:"admin_hash_b64,omitempty"`
+	PublicKeyPEM      string             `json:"public_key_pem,omitempty"`
+	Fingerprint       string             `json:"fingerprint,omitempty"`
 	RoomID            string             `json:"room_id,omitempty"`
 	RelayToken        string             `json:"relay_token,omitempty"`
 	AuthorizedMasters []AuthorizedMaster `json:"authorized_masters,omitempty"`
@@ -66,12 +74,76 @@ type OnboardingDocument struct {
 	MasterHost        string             `json:"master_host,omitempty"`
 	MasterPort        int                `json:"master_port,omitempty"`
 	TailscaleIP       string             `json:"tailscale_ip,omitempty"`
-	Location          string             `json:"location,omitempty"`
 	AutoConnect       bool               `json:"auto_connect"`
 	CreatedAt         string             `json:"created_at"`
 }
 
-// KeyStore manages Veyon-compatible PEM keys on disk.
+type onboardingSecretPayload struct {
+	PublicKeyPEM      string             `json:"public_key_pem"`
+	Fingerprint       string             `json:"fingerprint"`
+	RoomID            string             `json:"room_id"`
+	AuthorizedMasters []AuthorizedMaster `json:"authorized_masters"`
+	RelayURL          string             `json:"relay_url,omitempty"`
+	MasterHost        string             `json:"master_host,omitempty"`
+	MasterPort        int                `json:"master_port,omitempty"`
+	TailscaleIP       string             `json:"tailscale_ip,omitempty"`
+	AdminHashB64      string             `json:"admin_hash_b64,omitempty"`
+}
+
+var ErrPasswordRequired = errors.New("import password is required for this onboarding document")
+var ErrWrongPassword = errors.New("incorrect import password")
+
+// pbkdf2SHA256 implements RFC 2898 PBKDF2 with HMAC-SHA256 using only Go stdlib.
+func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
+	prf := func(key, data []byte) []byte {
+		m := hmac.New(sha256.New, key)
+		m.Write(data)
+		return m.Sum(nil)
+	}
+	numBlocks := (keyLen + 31) / 32
+	var dk []byte
+	for block := 1; block <= numBlocks; block++ {
+		var be [4]byte
+		binary.BigEndian.PutUint32(be[:], uint32(block))
+		u := prf(password, append(append([]byte{}, salt...), be[:]...))
+		t := make([]byte, len(u))
+		copy(t, u)
+		for i := 2; i <= iter; i++ {
+			u = prf(password, u)
+			for j := range t {
+				t[j] ^= u[j]
+			}
+		}
+		dk = append(dk, t...)
+	}
+	return dk[:keyLen]
+}
+
+// HashPassword produces a salted PBKDF2-SHA256 verifier string ("saltB64:hashB64").
+func HashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	dk := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+	return base64.StdEncoding.EncodeToString(salt) + ":" + base64.StdEncoding.EncodeToString(dk), nil
+}
+
+// VerifyPassword checks a plaintext password against a "saltB64:hashB64" verifier.
+func VerifyPassword(password, encoded string) bool {
+	parts := strings.Split(encoded, ":")
+	if len(parts) != 2 {
+		return false
+	}
+	salt, err1 := base64.StdEncoding.DecodeString(parts[0])
+	want, err2 := base64.StdEncoding.DecodeString(parts[1])
+	if err1 != nil || err2 != nil || len(want) == 0 {
+		return false
+	}
+	got := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, len(want))
+	return subtle.ConstantTimeCompare(got, want) == 1
+}
+
 type KeyStore struct {
 	BaseDir string
 }
@@ -88,7 +160,6 @@ func DefaultKeyStoreDir() string {
 	return filepath.Join(home, ".amuran-monitor", "keys")
 }
 
-// RealVeyonSystemKeyDir returns the standard Windows Veyon ProgramData key path.
 func RealVeyonSystemKeyDir() string {
 	pd := os.Getenv("ProgramData")
 	if pd == "" {
@@ -420,8 +491,14 @@ func (ks *KeyStore) ListKeys() ([]KeyInfo, error) {
 	return out, nil
 }
 
-// CreateOnboardingDocument builds a .veyonauth v2 document with Primary Master + optional Co-Master(s).
+// CreateOnboardingDocument builds a .veyonauth document.
+// If importPassword != "", the public keys and network info are encrypted with PBKDF2-SHA256 + AES-256-GCM
+// so importing on any student PC requires that password.
 func (ks *KeyStore) CreateOnboardingDocument(keyName, relayURL, masterHost string, masterPort int, tailscaleIP, location string, coMasters ...AuthorizedMaster) (*OnboardingDocument, error) {
+	return ks.CreateProtectedOnboardingDocument(keyName, relayURL, masterHost, masterPort, tailscaleIP, location, "auto", "", coMasters...)
+}
+
+func (ks *KeyStore) CreateProtectedOnboardingDocument(keyName, relayURL, masterHost string, masterPort int, tailscaleIP, location, networkMode, importPassword string, coMasters ...AuthorizedMaster) (*OnboardingDocument, error) {
 	pub, err := ks.LoadPublicKey(keyName)
 	if err != nil {
 		priv, perr := ks.LoadPrivateKey(keyName)
@@ -455,29 +532,123 @@ func (ks *KeyStore) CreateOnboardingDocument(keyName, relayURL, masterHost strin
 		cm.Fingerprint = PublicKeyFingerprint(cmPub)
 		masters = append(masters, cm)
 	}
-	return &OnboardingDocument{
-		Version:           2,
-		Format:            "amuran-onboarding-v2",
-		KeyName:           keyName,
-		PublicKeyPEM:      string(pubPEM),
-		Fingerprint:       fp,
-		RoomID:            fp,
-		AuthorizedMasters: masters,
-		RelayURL:          relayURL,
-		MasterHost:        masterHost,
-		MasterPort:        masterPort,
-		TailscaleIP:       tailscaleIP,
-		Location:          location,
-		AutoConnect:       true,
-		CreatedAt:         time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	if networkMode == "" {
+		networkMode = "auto"
+	}
+
+	doc := &OnboardingDocument{
+		Version:     3,
+		Format:      "amuran-onboarding-v3",
+		KeyName:     keyName,
+		Location:    location,
+		NetworkMode: networkMode,
+		AutoConnect: true,
+		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if importPassword != "" {
+		salt := make([]byte, 16)
+		if _, err := rand.Read(salt); err != nil {
+			return nil, err
+		}
+		adminHash, err := HashPassword(importPassword)
+		if err != nil {
+			return nil, err
+		}
+		secret := onboardingSecretPayload{
+			PublicKeyPEM:      string(pubPEM),
+			Fingerprint:       fp,
+			RoomID:            fp,
+			AuthorizedMasters: masters,
+			RelayURL:          relayURL,
+			MasterHost:        masterHost,
+			MasterPort:        masterPort,
+			TailscaleIP:       tailscaleIP,
+			AdminHashB64:      adminHash,
+		}
+		rawSecret, _ := json.Marshal(secret)
+		aesKey := pbkdf2SHA256([]byte(importPassword), salt, pbkdf2Iterations, 32)
+		block, _ := aes.NewCipher(aesKey)
+		gcm, _ := cipher.NewGCM(block)
+		nonce := make([]byte, gcm.NonceSize())
+		_, _ = rand.Read(nonce)
+		sealed := append(nonce, gcm.Seal(nil, nonce, rawSecret, nil)...)
+
+		doc.PasswordProtected = true
+		doc.SaltB64 = base64.StdEncoding.EncodeToString(salt)
+		doc.EncryptedPayload = base64.StdEncoding.EncodeToString(sealed)
+		doc.AdminHashB64 = adminHash
+		return doc, nil
+	}
+
+	doc.PublicKeyPEM = string(pubPEM)
+	doc.Fingerprint = fp
+	doc.RoomID = fp
+	doc.AuthorizedMasters = masters
+	doc.RelayURL = relayURL
+	doc.MasterHost = masterHost
+	doc.MasterPort = masterPort
+	doc.TailscaleIP = tailscaleIP
+	return doc, nil
 }
 
+// ParseOnboardingDocument decodes an unprotected .veyonauth file (returns ErrPasswordRequired if protected).
 func ParseOnboardingDocument(data []byte) (*OnboardingDocument, error) {
+	return ParseOnboardingDocumentWithPassword(data, "")
+}
+
+// ParseOnboardingDocumentWithPassword decrypts & validates a .veyonauth onboarding document.
+func ParseOnboardingDocumentWithPassword(data []byte, password string) (*OnboardingDocument, error) {
 	var doc OnboardingDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("invalid onboarding document: %w", err)
 	}
+	if doc.NetworkMode == "" {
+		doc.NetworkMode = "auto"
+	}
+	if doc.PasswordProtected {
+		if password == "" {
+			return &doc, ErrPasswordRequired
+		}
+		salt, err1 := base64.StdEncoding.DecodeString(doc.SaltB64)
+		sealed, err2 := base64.StdEncoding.DecodeString(doc.EncryptedPayload)
+		if err1 != nil || err2 != nil || len(sealed) < 16 {
+			return nil, errors.New("corrupted encrypted onboarding payload")
+		}
+		aesKey := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+		block, err := aes.NewCipher(aesKey)
+		if err != nil {
+			return nil, err
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
+		ns := gcm.NonceSize()
+		if len(sealed) < ns {
+			return nil, errors.New("invalid encrypted onboarding nonce")
+		}
+		plain, err := gcm.Open(nil, sealed[:ns], sealed[ns:], nil)
+		if err != nil {
+			return nil, ErrWrongPassword
+		}
+		var sec onboardingSecretPayload
+		if err := json.Unmarshal(plain, &sec); err != nil {
+			return nil, err
+		}
+		doc.PublicKeyPEM = sec.PublicKeyPEM
+		doc.Fingerprint = sec.Fingerprint
+		doc.RoomID = sec.RoomID
+		doc.AuthorizedMasters = sec.AuthorizedMasters
+		doc.RelayURL = sec.RelayURL
+		doc.MasterHost = sec.MasterHost
+		doc.MasterPort = sec.MasterPort
+		doc.TailscaleIP = sec.TailscaleIP
+		if sec.AdminHashB64 != "" {
+			doc.AdminHashB64 = sec.AdminHashB64
+		}
+	}
+
 	if doc.KeyName == "" || doc.PublicKeyPEM == "" {
 		return nil, errors.New("onboarding document missing key_name or public_key_pem")
 	}
@@ -502,7 +673,6 @@ func ParseOnboardingDocument(data []byte) (*OnboardingDocument, error) {
 	return &doc, nil
 }
 
-// GenerateChallenge produces 128 cryptographically random bytes (Veyon CryptoCore::generateChallenge).
 func GenerateChallenge() ([]byte, error) {
 	buf := make([]byte, VeyonChallengeSize)
 	if _, err := rand.Read(buf); err != nil {
@@ -511,7 +681,6 @@ func GenerateChallenge() ([]byte, error) {
 	return buf, nil
 }
 
-// SignChallenge signs arbitrary data (128-byte challenge or auth transcript) using RSA-4096 PKCS#1 v1.5 SHA-256.
 func SignChallenge(priv *rsa.PrivateKey, data []byte) (string, error) {
 	digest := sha256.Sum256(data)
 	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, digest[:])
@@ -521,7 +690,6 @@ func SignChallenge(priv *rsa.PrivateKey, data []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(sig), nil
 }
 
-// VerifyChallenge verifies a base64-encoded RSA PKCS#1 v1.5 SHA-256 signature.
 func VerifyChallenge(pub *rsa.PublicKey, data []byte, sigB64 string) error {
 	sig, err := base64.StdEncoding.DecodeString(sigB64)
 	if err != nil {
@@ -531,8 +699,6 @@ func VerifyChallenge(pub *rsa.PublicKey, data []byte, sigB64 string) error {
 	return rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig)
 }
 
-// BuildAuthTranscript binds Challenge + AgentECDHPub + MasterECDHPub + MasterID
-// so an attacker cannot replay signatures across sessions or swap ECDH keys (anti-MITM).
 func BuildAuthTranscript(challenge []byte, agentECDHPub, masterECDHPub, masterID string) []byte {
 	h := sha256.New()
 	h.Write(challenge)
@@ -545,7 +711,6 @@ func BuildAuthTranscript(challenge []byte, agentECDHPub, masterECDHPub, masterID
 	return h.Sum(nil)
 }
 
-// GenerateECDHKey creates an ephemeral P-256 ECDH key pair for Forward Secrecy.
 func GenerateECDHKey() (*ecdh.PrivateKey, string, error) {
 	priv, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
@@ -554,7 +719,6 @@ func GenerateECDHKey() (*ecdh.PrivateKey, string, error) {
 	return priv, base64.StdEncoding.EncodeToString(priv.PublicKey().Bytes()), nil
 }
 
-// DeriveAESGCMKey derives a 256-bit AES-GCM AEAD cipher from ECDH shared secret + challenge.
 func DeriveAESGCMKey(priv *ecdh.PrivateKey, peerPubB64 string, challenge []byte) (cipher.AEAD, error) {
 	peerBytes, err := base64.StdEncoding.DecodeString(peerPubB64)
 	if err != nil {
@@ -580,7 +744,6 @@ func DeriveAESGCMKey(priv *ecdh.PrivateKey, peerPubB64 string, challenge []byte)
 	return cipher.NewGCM(block)
 }
 
-// SealMessage encrypts plaintext with AES-256-GCM using a monotonic sequence number and direction tag.
 func SealMessage(aead cipher.AEAD, direction byte, seq uint64, plaintext []byte) (string, error) {
 	nonce := make([]byte, aead.NonceSize())
 	nonce[0] = direction
@@ -589,7 +752,6 @@ func SealMessage(aead cipher.AEAD, direction byte, seq uint64, plaintext []byte)
 	return base64.StdEncoding.EncodeToString(ct), nil
 }
 
-// OpenMessage decrypts and authenticates an AES-256-GCM ciphertext with replay sequence check.
 func OpenMessage(aead cipher.AEAD, direction byte, seq uint64, ctB64 string) ([]byte, error) {
 	ct, err := base64.StdEncoding.DecodeString(ctB64)
 	if err != nil {

@@ -1,17 +1,133 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
+
+	"amuran-monitor/pkg/crypto"
+	"amuran-monitor/pkg/win32"
 )
 
+type uninstallAgentConfig struct {
+	AuthorizedMasters []crypto.AuthorizedMaster `json:"authorized_masters"`
+	AdminHashB64      string                    `json:"admin_hash_b64"`
+	MasterStopped     bool                      `json:"master_stopped"`
+}
+
+func defaultAgentConfigPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "agent-config.json"
+	}
+	return filepath.Join(home, ".amuran-monitor", "agent-config.json")
+}
+
+func requestAgentPermission(agentURL, password string) (approved, offline bool, via, msg string, reachable bool) {
+	healthClient := &http.Client{Timeout: 1500 * time.Millisecond}
+	hr, err := healthClient.Get(strings.TrimRight(agentURL, "/") + "/health")
+	if err != nil {
+		return false, true, "", err.Error(), false
+	}
+	var h struct {
+		AuthorizedCount int `json:"authorized_count"`
+	}
+	_ = json.NewDecoder(hr.Body).Decode(&h)
+	_ = hr.Body.Close()
+	if h.AuthorizedCount == 0 {
+		return true, false, "unmanaged", "no master keys configured", true
+	}
+
+	reqBody, _ := json.Marshal(map[string]string{
+		"action":   "uninstall",
+		"password": password,
+		"reason":   "Student launched AMURAN Uninstaller",
+	})
+	permClient := &http.Client{Timeout: 55 * time.Second}
+	pr, err := permClient.Post(strings.TrimRight(agentURL, "/")+"/request-permission", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		return false, true, "", err.Error(), true
+	}
+	defer pr.Body.Close()
+	var res struct {
+		Approved bool   `json:"approved"`
+		Offline  bool   `json:"offline"`
+		Via      string `json:"via"`
+		Message  string `json:"message"`
+		Error    string `json:"error"`
+	}
+	_ = json.NewDecoder(pr.Body).Decode(&res)
+	if res.Approved {
+		return true, false, res.Via, res.Message, true
+	}
+	return false, res.Offline, res.Via, res.Error, true
+}
+
+func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) error {
+	approved, offline, via, msg, reachable := requestAgentPermission(agentURL, password)
+	if reachable {
+		if approved {
+			fmt.Printf("  [+] Master permission granted (%s): %s\n", via, msg)
+			return nil
+		}
+		if offline && password == "" && !quiet {
+			entered := win32.PromptPassword("AMURAN Monitor — Master Permission Required",
+				"Master is offline. Enter the Master Password to authorize uninstall:")
+			if entered != "" {
+				approved2, _, via2, msg2, _ := requestAgentPermission(agentURL, entered)
+				if approved2 {
+					fmt.Printf("  [+] Master permission granted (%s): %s\n", via2, msg2)
+					return nil
+				}
+				return fmt.Errorf(msg2)
+			}
+		}
+		if msg == "" {
+			msg = "Master permission required to uninstall AMURAN Monitor"
+		}
+		return fmt.Errorf(msg)
+	}
+
+	// Agent not currently listening; inspect disk config so closing/killing agent doesn't bypass protection
+	raw, err := os.ReadFile(cfgFile)
+	if err != nil {
+		return nil // Fresh or unconfigured install
+	}
+	var cfg uninstallAgentConfig
+	if json.Unmarshal(raw, &cfg) != nil {
+		return nil
+	}
+	if cfg.MasterStopped || (len(cfg.AuthorizedMasters) == 0 && cfg.AdminHashB64 == "") {
+		return nil
+	}
+	if cfg.AdminHashB64 != "" {
+		pw := password
+		if pw == "" && !quiet {
+			pw = win32.PromptPassword("AMURAN Monitor — Master Password Required",
+				"Student Agent is stopped. Enter the Master Password to authorize uninstall:")
+		}
+		if pw != "" && crypto.VerifyPassword(pw, cfg.AdminHashB64) {
+			fmt.Println("  [+] Offline Master Password verified.")
+			return nil
+		}
+		return fmt.Errorf("invalid or missing Master Password; uninstall refused")
+	}
+	return fmt.Errorf("student protection active; start AMURAN Student Agent and obtain Master approval first")
+}
+
 func main() {
-	quiet := flag.Bool("quiet", false, "Uninstall without interactive prompt")
+	quiet := flag.Bool("quiet", false, "Skip confirmation prompt (Master permission still enforced)")
+	password := flag.String("password", "", "Master Import/Admin Password to authorize uninstall")
+	agentURL := flag.String("agent-url", "http://127.0.0.1:12100", "Local AMURAN Student Agent URL")
+	cfgPath := flag.String("config", defaultAgentConfigPath(), "Path to agent-config.json")
 	flag.Parse()
 
 	self, err := os.Executable()
@@ -36,13 +152,31 @@ func main() {
 		}
 	}
 
-	// 1. Stop running AMURAN processes
-	for _, proc := range []string{"amuran-master.exe", "amuran-agent.exe", "amuran-relay.exe", "AMURAN-Monitor.exe"} {
-		_ = exec.Command("taskkill", "/F", "/IM", proc).Run()
+	fmt.Println("  [*] Checking Master permission guard...")
+	if err := verifyMasterPermission(*agentURL, *cfgPath, *password, *quiet); err != nil {
+		fmt.Printf("\n  [BLOCKED] Uninstall refused: %v\n", err)
+		if !*quiet {
+			win32.ShowTextMessage("AMURAN Monitor — Uninstall Blocked", "Master permission is required to uninstall AMURAN Monitor.\n\nDetails: "+err.Error())
+		}
+		os.Exit(2)
 	}
-	fmt.Println("  [-] Stopped background AMURAN services")
 
-	// 2. Remove Desktop & Start Menu shortcuts
+	// 1. Remove Windows startup Run key and scheduled task if present
+	_ = win32.RemoveStartupRunKey("AMURANAgent")
+	_ = win32.HiddenCmd("schtasks", "/delete", "/tn", "AMURANMonitorAgent", "/f").Run()
+
+	// 2. Stop running AMURAN processes (skip global taskkill during sandboxed custom-port tests)
+	if *agentURL == "http://127.0.0.1:12100" {
+		for _, proc := range []string{"amuran-master.exe", "amuran-agent.exe", "amuran-relay.exe", "AMURAN-Monitor.exe"} {
+			_ = win32.HiddenCmd("taskkill", "/F", "/IM", proc).Run()
+		}
+	} else {
+		time.Sleep(450 * time.Millisecond)
+	}
+	_ = os.Remove(*cfgPath)
+	fmt.Println("  [-] Stopped background AMURAN services & removed startup registration")
+
+	// 3. Remove Desktop & Start Menu shortcuts
 	home, _ := os.UserHomeDir()
 	if home != "" {
 		desktop := filepath.Join(home, "Desktop")
@@ -55,11 +189,11 @@ func main() {
 	}
 	fmt.Println("  [-] Removed Desktop & Start Menu shortcuts")
 
-	// 3. Remove Windows Apps & Features registry key
-	_ = exec.Command("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AMURANMonitor`, "/f").Run()
+	// 4. Remove Windows Apps & Features registry key
+	_ = win32.HiddenCmd("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AMURANMonitor`, "/f").Run()
 	fmt.Println("  [-] Unregistered from Windows Apps & Features")
 
-	// 4. Clean up contents inside installDir, then schedule self-delete of installDir
+	// 5. Clean up contents inside installDir, then schedule self-delete of installDir
 	entries, _ := os.ReadDir(installDir)
 	for _, e := range entries {
 		p := filepath.Join(installDir, e.Name())

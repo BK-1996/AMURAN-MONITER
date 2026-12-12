@@ -8,6 +8,7 @@ const state = {
   activeKey: '',
   roomId: '',
   locationFilter: 'ALL',
+  permQueue: [],
   ws: null,
 };
 
@@ -130,9 +131,70 @@ function connectWS() {
       }
     } else if (env.type === 'relay_status') {
       refreshStatus();
+    } else if (env.type === 'permission_request') {
+      enqueuePermissionRequest(env.payload);
+    } else if (env.type === 'permission_resolved') {
+      removePermissionRequest(env.payload.request_id);
     }
   };
   ws.onclose = () => setTimeout(connectWS, 2000);
+}
+
+function renderPermissionModal() {
+  const modal = document.getElementById('permModal');
+  if (!state.permQueue.length) {
+    modal.classList.remove('open');
+    return;
+  }
+  const pr = state.permQueue[0];
+  document.getElementById('permHost').textContent = `${pr.hostname || pr.agent_id} (${pr.agent_id})`;
+  document.getElementById('permUser').textContent = pr.username || '-';
+  document.getElementById('permAction').textContent = (pr.action || 'uninstall').toUpperCase();
+  document.getElementById('permReason').textContent = pr.reason || 'Student requested protected action';
+  document.getElementById('permReqId').textContent = pr.request_id;
+  document.getElementById('permCountBadge').textContent = `${state.permQueue.length} Pending`;
+  modal.classList.add('open');
+}
+
+function enqueuePermissionRequest(pr) {
+  if (!pr || !pr.request_id) return;
+  if (!state.permQueue.some(x => x.request_id === pr.request_id)) {
+    state.permQueue.push(pr);
+  }
+  renderPermissionModal();
+  toast(`Permission requested by ${pr.hostname || pr.agent_id}: ${pr.action}`);
+}
+
+function removePermissionRequest(reqId) {
+  state.permQueue = state.permQueue.filter(x => x.request_id !== reqId);
+  renderPermissionModal();
+}
+
+async function loadPendingPermissions() {
+  try {
+    const res = await fetch('/api/permissions');
+    const data = await res.json();
+    for (const pr of (data.requests || [])) enqueuePermissionRequest(pr);
+  } catch (_) {}
+}
+
+async function respondPermission(approved) {
+  if (!state.permQueue.length) return;
+  const pr = state.permQueue[0];
+  const res = await fetch('/api/permission', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      agent_id: pr.agent_id,
+      request_id: pr.request_id,
+      approved,
+      reason: approved ? 'Approved by Master Console' : 'Denied by Master Console',
+    }),
+  });
+  const data = await res.json();
+  if (data.error) toast(data.error);
+  else toast(approved ? `Approved ${pr.action} for ${pr.hostname || pr.agent_id}` : `Denied ${pr.action}`);
+  removePermissionRequest(pr.request_id);
 }
 
 function renderGrid() {
@@ -176,6 +238,9 @@ function renderGrid() {
     const masterTag = mastersCount > 1 ? ` · ${mastersCount} Masters` : '';
     const src = state.frames[a.id] || '';
 
+    const netTag = (a.network_mode === 'lan_only') ? 'LAN ONLY' : 'ANY NET';
+    const startTag = a.startup_enabled ? ' · STARTUP' : '';
+
     if (!card) {
       card = document.createElement('div');
       card.dataset.id = a.id;
@@ -202,10 +267,10 @@ function renderGrid() {
         <div class="card-meta">
           <div>
             <div class="card-title"><span id="dot-${a.id}" class="status-dot ${a.online ? 'on' : 'off'}"></span><span id="host-${a.id}">${a.hostname || a.id}</span></div>
-            <div class="card-sub" id="sub-${a.id}">${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}</div>
+            <div class="card-sub" id="sub-${a.id}">${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}${startTag}</div>
           </div>
           <div style="display:flex;gap:4px;align-items:center;">
-            <span class="badge" id="mode-${a.id}">${(a.connection_mode || 'lan').toUpperCase()}</span>
+            <span class="badge" id="mode-${a.id}" title="Active link / Network mode">${(a.connection_mode || 'lan').toUpperCase()} · ${netTag}</span>
             <button class="btn primary" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); quickControl('${a.id}')">Control</button>
           </div>
         </div>
@@ -220,7 +285,9 @@ function renderGrid() {
       const loc = document.getElementById(`loc-${a.id}`);
       if (loc) loc.textContent = a.location || 'Classroom';
       const sub = document.getElementById(`sub-${a.id}`);
-      if (sub) sub.textContent = `${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}`;
+      if (sub) sub.textContent = `${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}${startTag}`;
+      const mb = document.getElementById(`mode-${a.id}`);
+      if (mb) mb.textContent = `${(a.connection_mode || 'lan').toUpperCase()} · ${netTag}`;
       const img = document.getElementById(`img-${a.id}`);
       const wait = document.getElementById(`wait-${a.id}`);
       if (img && src) {
@@ -277,6 +344,19 @@ function promptOpenWebsite() {
 function promptCollectFile() {
   const filename = prompt('Filename inside Desktop\\AMURAN_Files (leave blank for first file):', '');
   if (filename !== null) sendFeature('5a14c971-e93c-457f-97a0-0b8f1058a58e', 'start', { filename });
+}
+function switchNetworkMode(mode) {
+  sendFeature('c8e12a90-4a11-4f5c-b9e2-119988776602', 'start', { mode });
+}
+function stopStudentAgent() {
+  if (state.selected.size === 0) {
+    toast('Select at least one computer first');
+    return;
+  }
+  if (!confirm(`Stop background Student Agent and remove Windows Startup on ${state.selected.size} selected PC(s)?`)) {
+    return;
+  }
+  sendFeature('c8e12a90-4a11-4f5c-b9e2-119988776601', 'start', {});
 }
 function toggleDemo() {
   if (state.selected.size === 0 && !state.demoActive) {
@@ -518,12 +598,14 @@ async function createOnboardingDoc() {
   const key_name = document.getElementById('docKeyName').value.trim();
   const relay_url = document.getElementById('docRelayUrl').value.trim();
   const location = document.getElementById('docLocation').value.trim();
+  const import_password = document.getElementById('docImportPassword').value;
+  const network_mode = document.getElementById('docNetworkMode').value || 'auto';
   const comaster_name = document.getElementById('docCoMasterName').value.trim();
   const comaster_pem = document.getElementById('docCoMasterPem').value.trim();
   const res = await fetch('/api/onboarding/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key_name, relay_url, location, comaster_name, comaster_pem }),
+    body: JSON.stringify({ key_name, relay_url, location, import_password, network_mode, comaster_name, comaster_pem }),
   });
   const doc = await res.json();
   if (doc.error) return toast(doc.error);
@@ -534,7 +616,7 @@ async function createOnboardingDoc() {
   a.href = URL.createObjectURL(blob);
   a.download = `${doc.key_name}.veyonauth`;
   a.click();
-  toast(`Created & downloaded ${doc.key_name}.veyonauth (${(doc.authorized_masters || []).length} Master(s))`);
+  toast(`Created ${doc.key_name}.veyonauth (${doc.password_protected ? 'Password Protected, ' : ''}${doc.network_mode === 'lan_only' ? 'LAN Only' : 'Any Network'})`);
 }
 
 async function saveRelay() {
@@ -591,4 +673,5 @@ async function scanLAN() {
 }
 
 refreshStatus();
+loadPendingPermissions();
 connectWS();

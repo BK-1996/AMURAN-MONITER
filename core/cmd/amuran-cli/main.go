@@ -22,8 +22,8 @@ Modules:
   authkeys export <name> <private|public> <out-file>
   authkeys extract <name>                 Extract public key from private key
   authkeys delete <name> [private|public|both]
-  doc create <key-name> <relay-url> <out.veyonauth> [location]
-  doc inspect <file.veyonauth>            Inspect an onboarding document
+  doc create <key-name> <relay-url> <out.veyonauth> [location] [-password pw] [-mode auto|lan_only]
+  doc inspect <file.veyonauth> [-password pw]   Inspect an onboarding document
   feature list                            List all Veyon-compatible Feature UIDs
   power on <mac>                          Send Wake-on-LAN magic packet`)
 }
@@ -116,32 +116,51 @@ func main() {
 			usage()
 			os.Exit(1)
 		}
+		pw := ""
+		netMode := "auto"
+		var pos []string
+		for i := 3; i < len(os.Args); i++ {
+			switch os.Args[i] {
+			case "-password", "--password":
+				if i+1 < len(os.Args) {
+					pw = os.Args[i+1]
+					i++
+				}
+			case "-mode", "--mode":
+				if i+1 < len(os.Args) {
+					netMode = os.Args[i+1]
+					i++
+				}
+			default:
+				pos = append(pos, os.Args[i])
+			}
+		}
 		switch os.Args[2] {
 		case "create":
-			if len(os.Args) < 6 {
-				fatalf("usage: doc create <key-name> <relay-url> <out.veyonauth> [location]")
+			if len(pos) < 3 {
+				fatalf("usage: doc create <key-name> <relay-url> <out.veyonauth> [location] [-password pw] [-mode auto|lan_only]")
 			}
 			loc := "Classroom"
-			if len(os.Args) >= 7 {
-				loc = os.Args[6]
+			if len(pos) >= 4 {
+				loc = pos[3]
 			}
-			doc, err := ks.CreateOnboardingDocument(os.Args[3], os.Args[4], "", 11100, "", loc)
+			doc, err := ks.CreateProtectedOnboardingDocument(pos[0], pos[1], "", 12100, "", loc, netMode, pw)
 			must(err)
 			b, err := json.MarshalIndent(doc, "", "  ")
 			must(err)
-			must(os.WriteFile(os.Args[5], b, 0644))
-			fmt.Printf("Created onboarding document %s (key=%s, relay=%s, fp=%s)\n",
-				os.Args[5], doc.KeyName, doc.RelayURL, doc.Fingerprint[:16]+"...")
+			must(os.WriteFile(pos[2], b, 0644))
+			fmt.Printf("Created onboarding document %s (key=%s, mode=%s, protected=%v, relay=%s, fp=%s)\n",
+				pos[2], doc.KeyName, doc.NetworkMode, doc.PasswordProtected, doc.RelayURL, doc.Fingerprint[:16]+"...")
 		case "inspect":
-			if len(os.Args) < 4 {
-				fatalf("usage: doc inspect <file.veyonauth>")
+			if len(pos) < 1 {
+				fatalf("usage: doc inspect <file.veyonauth> [-password pw]")
 			}
-			b, err := os.ReadFile(os.Args[3])
+			b, err := os.ReadFile(pos[0])
 			must(err)
-			doc, err := crypto.ParseOnboardingDocument(b)
+			doc, err := crypto.ParseOnboardingDocumentWithPassword(b, pw)
 			must(err)
-			fmt.Printf("Format:      %s\nKey Name:    %s\nFingerprint: %s\nRoom ID:     %s\nMasters:     %d\nRelay URL:   %s\nLocation:    %s\nAutoConnect: %v\n",
-				doc.Format, doc.KeyName, doc.Fingerprint, doc.RoomID, len(doc.AuthorizedMasters), doc.RelayURL, doc.Location, doc.AutoConnect)
+			fmt.Printf("Format:      %s\nKey Name:    %s\nFingerprint: %s\nRoom ID:     %s\nMasters:     %d\nNetworkMode: %s\nProtected:   %v\nRelay URL:   %s\nLocation:    %s\nAutoConnect: %v\n",
+				doc.Format, doc.KeyName, doc.Fingerprint, doc.RoomID, len(doc.AuthorizedMasters), doc.NetworkMode, doc.PasswordProtected, doc.RelayURL, doc.Location, doc.AutoConnect)
 		default:
 			usage()
 			os.Exit(1)
@@ -165,6 +184,9 @@ func main() {
 			{"Reboot", protocol.FeatureReboot},
 			{"UserLogoff", protocol.FeatureUserLogoff},
 			{"Screenshot", protocol.FeatureScreenshot},
+			{"StopAgent", protocol.FeatureStopAgent},
+			{"SwitchNetworkMode", protocol.FeatureSwitchNetworkMode},
+			{"ApprovePermission", protocol.FeatureApprovePermission},
 		}
 		for _, f := range features {
 			fmt.Printf("%-26s %s\n", f[0], f[1])

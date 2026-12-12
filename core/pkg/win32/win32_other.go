@@ -50,3 +50,12 @@ func Reboot() error                { return exec.Command("shutdown", "-r", "now"
 func Logoff() error                { return nil }
 func OpenURL(urlStr string) error  { return exec.Command("xdg-open", urlStr).Start() }
 func StartApp(appCmd string) error { return exec.Command("sh", "-c", appCmd).Start() }
+func HiddenCmd(name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
+func LaunchHiddenDetached(exePath string, args ...string) error {
+	return exec.Command(exePath, args...).Start()
+}
+func AcquireSingleInstanceMutex(name string) (uintptr, bool) { return 1, true }
+func ReleaseMutexHandle(handle uintptr)                      {}
+func EnableStartupRunKey(name, commandLine string) error     { return nil }
+func RemoveStartupRunKey(name string) error                  { return nil }
+func PromptPassword(title, promptText string) string         { return "" }

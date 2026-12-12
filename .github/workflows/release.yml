@@ -26,9 +26,10 @@ jobs:
         run: |
           $p = "core\cmd\amuran-setup\payload"
           New-Item -ItemType Directory -Force -Path "$p\bin", "$p\ui\assets", "$p\config", "$p\docs" | Out-Null
-          Copy-Item "ui\*" "$p\ui\" -Force
+          Copy-Item "ui\index.html", "ui\app.js" "$p\ui\" -Force
           Copy-Item "ui\assets\*" "$p\ui\assets\" -Force
           Copy-Item "docs\*" "$p\docs\" -Force
+          Copy-Item "config\*" "$p\config\" -Force
           Copy-Item "LICENSE" "$p\LICENSE.txt" -Force
 
           Set-Location core

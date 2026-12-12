@@ -2,6 +2,8 @@ package crypto
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -121,5 +123,68 @@ func TestKeyGenExportImportAndChallengeAuth(t *testing.T) {
 	// Replay/wrong sequence must fail AEAD tag check
 	if _, err := OpenMessage(aeadAgent, 1, 2, ct); err == nil {
 		t.Fatalf("SECURITY FAILURE: out-of-sequence nonce decrypted!")
+	}
+}
+
+func TestPasswordProtectionAndProtectedOnboarding(t *testing.T) {
+	encoded, err := HashPassword("MasterPass#2026")
+	if err != nil {
+		t.Fatalf("HashPassword failed: %v", err)
+	}
+	if !VerifyPassword("MasterPass#2026", encoded) {
+		t.Fatalf("VerifyPassword rejected valid password")
+	}
+	if VerifyPassword("wrong-pass", encoded) {
+		t.Fatalf("VerifyPassword accepted invalid password")
+	}
+
+	dir := t.TempDir()
+	ks := NewKeyStore(dir)
+	if _, _, err := ks.GenerateKeyPair("securelab"); err != nil {
+		t.Fatalf("GenerateKeyPair failed: %v", err)
+	}
+
+	doc, err := ks.CreateProtectedOnboardingDocument(
+		"securelab",
+		"ws://relay.example.com:8443",
+		"",
+		12100,
+		"",
+		"Lab-B",
+		"",
+		"ImportSecret!99",
+	)
+	if err != nil {
+		t.Fatalf("CreateProtectedOnboardingDocument failed: %v", err)
+	}
+	if !doc.PasswordProtected || doc.NetworkMode != "auto" || doc.AdminHashB64 == "" {
+		t.Fatalf("unexpected protected doc metadata: protected=%v mode=%q adminHashLen=%d",
+			doc.PasswordProtected, doc.NetworkMode, len(doc.AdminHashB64))
+	}
+	if doc.PublicKeyPEM != "" || len(doc.AuthorizedMasters) != 0 {
+		t.Fatalf("expected plaintext secrets to be omitted from protected envelope")
+	}
+
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+
+	if _, err := ParseOnboardingDocumentWithPassword(raw, ""); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("expected ErrPasswordRequired for empty password, got %v", err)
+	}
+	if _, err := ParseOnboardingDocumentWithPassword(raw, "WrongSecret"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("expected ErrWrongPassword for wrong password, got %v", err)
+	}
+
+	dec, err := ParseOnboardingDocumentWithPassword(raw, "ImportSecret!99")
+	if err != nil {
+		t.Fatalf("ParseOnboardingDocumentWithPassword failed: %v", err)
+	}
+	if dec.NetworkMode != "auto" || dec.KeyName != "securelab" || len(dec.AuthorizedMasters) != 1 || dec.PublicKeyPEM == "" {
+		t.Fatalf("unexpected decrypted doc fields: %+v", dec)
+	}
+	if !VerifyPassword("ImportSecret!99", dec.AdminHashB64) {
+		t.Fatalf("decrypted doc AdminHashB64 failed VerifyPassword")
 	}
 }

@@ -8,12 +8,15 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -29,6 +32,8 @@ import (
 	"amuran-monitor/pkg/ws"
 )
 
+const exitCodeMasterStopped = 42
+
 type AgentConfig struct {
 	AgentID           string                    `json:"agent_id"`
 	KeyName           string                    `json:"key_name"`
@@ -38,6 +43,10 @@ type AgentConfig struct {
 	RelayURL          string                    `json:"relay_url"`
 	Location          string                    `json:"location"`
 	ListenAddr        string                    `json:"listen_addr"`
+	NetworkMode       string                    `json:"network_mode,omitempty"`
+	AdminHashB64      string                    `json:"admin_hash_b64,omitempty"`
+	StartupEnabled    bool                      `json:"startup_enabled,omitempty"`
+	MasterStopped     bool                      `json:"master_stopped,omitempty"`
 	ReadOnly          bool                      `json:"read_only,omitempty"`
 }
 
@@ -51,11 +60,15 @@ func configPath() string {
 
 func loadConfig() AgentConfig {
 	cfg := AgentConfig{
-		Location:   "Classroom",
-		ListenAddr: ":12100",
+		Location:    "Classroom",
+		ListenAddr:  ":12100",
+		NetworkMode: "auto",
 	}
 	if b, err := os.ReadFile(configPath()); err == nil {
 		_ = json.Unmarshal(b, &cfg)
+	}
+	if cfg.NetworkMode != "lan_only" {
+		cfg.NetworkMode = "auto"
 	}
 	if cfg.AgentID == "" {
 		var rnd [6]byte
@@ -156,32 +169,103 @@ type agentRuntime struct {
 	failCount  map[string]int
 	lockUntil  map[string]time.Time
 
-	demoMu    sync.Mutex
-	demoConns map[*ws.Conn]bool
-	lastDemo  *protocol.DemoFrame
-	relayTrig chan struct{}
+	demoMu      sync.Mutex
+	demoConns   map[*ws.Conn]bool
+	lastDemo    *protocol.DemoFrame
+	relayTrig   chan struct{}
+	relayConn   *ws.Conn
+	permMu      sync.Mutex
+	permWaiters map[string]chan protocol.PermissionDecision
+	mutexHandle uintptr
+	noStartup   bool
+	exitOnce    sync.Once
 }
 
 func newAgentRuntime(cfg AgentConfig, ks *crypto.KeyStore) *agentRuntime {
 	rt := &agentRuntime{
-		cfg:       cfg,
-		ks:        ks,
-		authKeys:  make(map[string]authMasterKey),
-		pending:   make(map[string]pendingAuth),
-		sessions:  make(map[string]*masterSession),
-		failCount: make(map[string]int),
-		lockUntil: make(map[string]time.Time),
-		demoConns: make(map[*ws.Conn]bool),
-		relayTrig: make(chan struct{}, 4),
+		cfg:         cfg,
+		ks:          ks,
+		authKeys:    make(map[string]authMasterKey),
+		pending:     make(map[string]pendingAuth),
+		sessions:    make(map[string]*masterSession),
+		failCount:   make(map[string]int),
+		lockUntil:   make(map[string]time.Time),
+		demoConns:   make(map[*ws.Conn]bool),
+		relayTrig:   make(chan struct{}, 4),
+		permWaiters: make(map[string]chan protocol.PermissionDecision),
 	}
 	rt.reloadAuthorizedKeys()
 	return rt
 }
 
-func (a *agentRuntime) applyOnboardingDoc(data []byte) error {
-	doc, err := crypto.ParseOnboardingDocument(data)
+func (a *agentRuntime) registerStartupIfConfigured() {
+	if a.noStartup {
+		return
+	}
+	a.mu.RLock()
+	shouldEnable := len(a.authKeys) > 0 && !a.cfg.MasterStopped
+	a.mu.RUnlock()
+	if !shouldEnable {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	cmdLine := fmt.Sprintf(`"%s" --watchdog --no-prompt`, exe)
+	if err := win32.EnableStartupRunKey("AMURANAgent", cmdLine); err == nil {
+		a.mu.Lock()
+		a.cfg.StartupEnabled = true
+		cfgCopy := a.cfg
+		a.mu.Unlock()
+		_ = saveConfig(cfgCopy)
+	}
+}
+
+func (a *agentRuntime) gracefulMasterStop(reason string) {
+	a.exitOnce.Do(func() {
+		log.Printf("[amuran-agent] stopping student agent cleanly (%s)", reason)
+		a.mu.Lock()
+		a.cfg.MasterStopped = true
+		a.cfg.StartupEnabled = false
+		cfgCopy := a.cfg
+		rc := a.relayConn
+		a.relayConn = nil
+		mh := a.mutexHandle
+		a.mutexHandle = 0
+		a.mu.Unlock()
+		_ = saveConfig(cfgCopy)
+		_ = win32.RemoveStartupRunKey("AMURANAgent")
+		if rc != nil {
+			_ = rc.Close()
+		}
+		select {
+		case a.relayTrig <- struct{}{}:
+		default:
+		}
+		go func() {
+			time.Sleep(250 * time.Millisecond)
+			win32.ReleaseMutexHandle(mh)
+			os.Exit(exitCodeMasterStopped)
+		}()
+	})
+}
+
+func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
+	doc, err := crypto.ParseOnboardingDocumentWithPassword(data, password)
 	if err != nil {
 		return err
+	}
+	a.mu.RLock()
+	existingHash := a.cfg.AdminHashB64
+	a.mu.RUnlock()
+	if !doc.PasswordProtected && existingHash != "" {
+		if password == "" || !crypto.VerifyPassword(password, existingHash) {
+			if password == "" {
+				return crypto.ErrPasswordRequired
+			}
+			return crypto.ErrWrongPassword
+		}
 	}
 	info, err := a.ks.ImportPEM(doc.KeyName, []byte(doc.PublicKeyPEM), true)
 	if err != nil {
@@ -201,10 +285,24 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte) error {
 	if doc.Location != "" {
 		a.cfg.Location = doc.Location
 	}
+	if doc.NetworkMode == "lan_only" {
+		a.cfg.NetworkMode = "lan_only"
+	} else {
+		a.cfg.NetworkMode = "auto"
+	}
+	if doc.AdminHashB64 != "" {
+		a.cfg.AdminHashB64 = doc.AdminHashB64
+	} else if password != "" && a.cfg.AdminHashB64 == "" {
+		if h, err := crypto.HashPassword(password); err == nil {
+			a.cfg.AdminHashB64 = h
+		}
+	}
+	a.cfg.MasterStopped = false
 	cfgCopy := a.cfg
 	a.mu.Unlock()
 	_ = saveConfig(cfgCopy)
 	a.reloadAuthorizedKeys()
+	a.registerStartupIfConfigured()
 	select {
 	case a.relayTrig <- struct{}{}:
 	default:
@@ -289,6 +387,8 @@ func (a *agentRuntime) info(mode string) protocol.AgentInfo {
 		KeyFingerprint:  a.cfg.Fingerprint,
 		Location:        a.cfg.Location,
 		ConnectionMode:  mode,
+		NetworkMode:     a.cfg.NetworkMode,
+		StartupEnabled:  a.cfg.StartupEnabled,
 		ScreenWidth:     w,
 		ScreenHeight:    h,
 		Locked:          a.locked,
@@ -649,6 +749,97 @@ var blockedUploadExts = map[string]bool{
 	".dll": true, ".com": true, ".hta": true, ".reg": true,
 }
 
+func (a *agentRuntime) resolvePermission(dec protocol.PermissionDecision) {
+	a.permMu.Lock()
+	ch, ok := a.permWaiters[dec.RequestID]
+	if ok {
+		delete(a.permWaiters, dec.RequestID)
+	}
+	a.permMu.Unlock()
+	if ok {
+		select {
+		case ch <- dec:
+		default:
+		}
+	}
+}
+
+func (a *agentRuntime) requestMasterPermission(action, reason, password string) (approved bool, offline bool, via string, msg string) {
+	a.mu.RLock()
+	hasKeys := len(a.authKeys) > 0
+	adminHash := a.cfg.AdminHashB64
+	agentID := a.cfg.AgentID
+	var targets []*masterSession
+	for _, s := range a.sessions {
+		targets = append(targets, s)
+	}
+	a.mu.RUnlock()
+
+	if !hasKeys && adminHash == "" {
+		return true, false, "unmanaged", "no master keys configured"
+	}
+
+	if password != "" {
+		if adminHash != "" && crypto.VerifyPassword(password, adminHash) {
+			a.gracefulMasterStop("authorized via master password (" + action + ")")
+			return true, false, "master_password", "Authorized via Master Password"
+		}
+		return false, len(targets) == 0, "", "Invalid Master Import/Admin password"
+	}
+
+	if len(targets) == 0 {
+		return false, true, "", "Master is offline. Enter the Master Password to authorize " + action
+	}
+
+	var rawID [8]byte
+	_, _ = rand.Read(rawID[:])
+	reqID := hex.EncodeToString(rawID[:])
+
+	inf := a.info("active")
+	reqPayload, _ := json.Marshal(protocol.PermissionRequest{
+		RequestID: reqID,
+		AgentID:   agentID,
+		Hostname:  inf.Hostname,
+		Username:  inf.Username,
+		Action:    action,
+		Reason:    reason,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	waitCh := make(chan protocol.PermissionDecision, 1)
+	a.permMu.Lock()
+	a.permWaiters[reqID] = waitCh
+	a.permMu.Unlock()
+	defer func() {
+		a.permMu.Lock()
+		delete(a.permWaiters, reqID)
+		a.permMu.Unlock()
+	}()
+
+	for _, s := range targets {
+		a.sendEncrypted(s, "permission_request", reqPayload)
+	}
+
+	select {
+	case dec := <-waitCh:
+		if dec.Approved {
+			r := dec.Reason
+			if r == "" {
+				r = "Approved by connected Master"
+			}
+			a.gracefulMasterStop("approved by live Master (" + action + ")")
+			return true, false, "live_master", r
+		}
+		r := dec.Reason
+		if r == "" {
+			r = "Master denied request"
+		}
+		return false, false, "", r
+	case <-time.After(45 * time.Second):
+		return false, false, "", "Timed out waiting 45s for Master approval"
+	}
+}
+
 func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureCommand) {
 	switch cmd.FeatureUID {
 	case protocol.FeatureRemoteView, protocol.FeatureRemoteControl:
@@ -782,6 +973,42 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		if !a.cfg.ReadOnly {
 			_ = win32.Logoff()
 		}
+
+	case protocol.FeatureStopAgent:
+		log.Printf("[audit] StopAgent commanded by %s (%s)", s.MasterID, s.Role)
+		a.gracefulMasterStop("remote Master stop command by " + s.KeyName)
+
+	case protocol.FeatureSwitchNetworkMode:
+		mode, _ := cmd.Arguments["mode"].(string)
+		if mode != "lan_only" {
+			mode = "auto"
+		}
+		a.mu.Lock()
+		a.cfg.NetworkMode = mode
+		cfgCopy := a.cfg
+		rc := a.relayConn
+		a.mu.Unlock()
+		_ = saveConfig(cfgCopy)
+		log.Printf("[amuran-agent] switched network_mode=%s by %s", mode, s.KeyName)
+		if mode == "lan_only" && rc != nil {
+			_ = rc.Close()
+		}
+		select {
+		case a.relayTrig <- struct{}{}:
+		default:
+		}
+		infoBytes, _ := protocol.MakeEnvelope("heartbeat", a.cfg.AgentID, "", a.roomID(), a.info("local"))
+		_ = s.Conn.WriteText(infoBytes)
+
+	case protocol.FeatureApprovePermission:
+		reqID, _ := cmd.Arguments["request_id"].(string)
+		approved, _ := cmd.Arguments["approved"].(bool)
+		reason, _ := cmd.Arguments["reason"].(string)
+		a.resolvePermission(protocol.PermissionDecision{
+			RequestID: reqID,
+			Approved:  approved,
+			Reason:    reason,
+		})
 	}
 }
 
@@ -871,23 +1098,37 @@ body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;p
 .box{max-width:560px;margin:0 auto;background:#0B110E;border:1px solid #1B2B23;border-radius:10px;padding:24px;}
 h2{margin:0 0 8px;color:#10B981;} p{color:#7F9F8E;font-size:13px;}
 .stat{padding:10px;background:#101915;border:1px solid #1B2B23;border-radius:6px;margin:12px 0;font-size:13px;}
-input,button{padding:8px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;}
+input,button{padding:8px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:6px;}
 button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;}
+.warn{background:#231313;border-color:#5b2323;color:#fca5a5;}
 </style></head><body><div class="box">
 <h2>AMURAN Monitor — Student Endpoint</h2>
 <p>Protected by RSA-4096 + ECDH P-256 + AES-256-GCM (Developer: BK)</p>
 <div id="info" class="stat">Loading status...</div>
 <h3>Import Onboarding Document (.veyonauth)</h3>
-<input type="file" id="doc" accept=".veyonauth,.json" />
+<input type="file" id="doc" accept=".veyonauth,.json" /><br>
+<input type="password" id="pw" placeholder="Import Password (if protected)" style="width:260px;" />
 <button onclick="imp()">Import &amp; Auto-Connect</button>
 <p id="msg"></p>
+<hr style="border-color:#1B2B23;margin:18px 0;">
+<h3>Stop Student Agent (Requires Master Permission)</h3>
+<input type="password" id="stopPw" placeholder="Master Password (optional if Master is online)" style="width:260px;" />
+<button class="warn" onclick="reqStop()">Request Stop / Exit</button>
+<p id="stopMsg"></p>
 <script>
 async function load(){const r=await fetch('/health');const d=await r.json();document.getElementById('info').innerHTML=
-'<b>Host:</b> '+d.hostname+' | <b>Keys Installed:</b> '+d.authorized_count+'<br><b>Room/Key:</b> '+(d.key_name||'None (Fail-Closed)')+
+'<b>Host:</b> '+d.hostname+' | <b>Keys Installed:</b> '+d.authorized_count+
+'<br><b>Room/Key:</b> '+(d.key_name||'None (Fail-Closed)')+
+'<br><b>Network Mode:</b> '+(d.network_mode||'auto').toUpperCase()+' | <b>Auto-Startup:</b> '+(d.startup_enabled?'Enabled':'Off')+
 '<br><b>Active Masters:</b> '+(d.active_masters?d.active_masters.length:0);}
 async function imp(){const f=document.getElementById('doc').files[0];if(!f)return;const txt=await f.text();
-const r=await fetch('/import',{method:'POST',body:txt});const d=await r.json();
-document.getElementById('msg').textContent=d.ok?'Connected!':'Error: '+d.error;load();}
+const pw=document.getElementById('pw').value||'';
+const r=await fetch('/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doc:txt,password:pw})});const d=await r.json();
+document.getElementById('msg').textContent=d.ok?'Connected & Windows Startup Configured!':'Error: '+d.error;load();}
+async function reqStop(){document.getElementById('stopMsg').textContent='Waiting for Master permission...';
+const pw=document.getElementById('stopPw').value||'';
+const r=await fetch('/request-permission',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stop_agent',password:pw,reason:'Student requested agent exit'})});
+const d=await r.json();document.getElementById('stopMsg').textContent=d.approved?'Approved ('+(d.via||'master')+'): Stopping agent...':'Denied: '+(d.error||'Master permission required');}
 load();setInterval(load,4000);
 </script></div></body></html>`
 
@@ -907,39 +1148,145 @@ ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='demo_frame'){document.g
 else if(m.type==='demo_end'){document.body.innerHTML='<div style="margin:auto;color:#10B981;font-size:18px;">Teacher Demo Ended. You may close this tab.</div>';}};
 </script></body></html>`
 
+func importDocInteractive(rt *agentRuntime, b []byte, pw string, allowPrompt bool) error {
+	err := rt.applyOnboardingDoc(b, pw)
+	if !allowPrompt {
+		return err
+	}
+	for attempt := 0; attempt < 3 && (errors.Is(err, crypto.ErrPasswordRequired) || errors.Is(err, crypto.ErrWrongPassword)); attempt++ {
+		prompt := "Enter the Master Import Password to install this .veyonauth key:"
+		if errors.Is(err, crypto.ErrWrongPassword) {
+			prompt = "Incorrect password. Re-enter the Master Import Password:"
+		}
+		entered := win32.PromptPassword("AMURAN Monitor — Import Password Required", prompt)
+		if entered == "" {
+			return err
+		}
+		err = rt.applyOnboardingDoc(b, entered)
+	}
+	return err
+}
+
+func forwardWorkerArgs(listen string, relay string, location string, readOnly bool, noStartup bool) []string {
+	args := []string{"--worker", "--no-prompt"}
+	if listen != "" {
+		args = append(args, "--listen", listen)
+	}
+	if relay != "" {
+		args = append(args, "--relay", relay)
+	}
+	if location != "" {
+		args = append(args, "--location", location)
+	}
+	if readOnly {
+		args = append(args, "--read-only")
+	}
+	if noStartup {
+		args = append(args, "--no-startup")
+	}
+	return args
+}
+
+func runWatchdog(suffix string, workerArgs []string) {
+	wMutexName := `Local\AMURANMonitorWatchdog` + suffix
+	wh, ok := win32.AcquireSingleInstanceMutex(wMutexName)
+	if !ok {
+		return
+	}
+	defer win32.ReleaseMutexHandle(wh)
+
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	for {
+		cfg := loadConfig()
+		if cfg.MasterStopped {
+			log.Printf("[amuran-watchdog] MasterStopped is set; exiting supervisor cleanly.")
+			return
+		}
+		cmd := win32.HiddenCmd(exe, workerArgs...)
+		if err := cmd.Start(); err != nil {
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		waitErr := cmd.Wait()
+		if exitErr, ok := waitErr.(*exec.ExitError); ok && exitErr.ExitCode() == exitCodeMasterStopped {
+			log.Printf("[amuran-watchdog] worker stopped by Master authorization; supervisor exiting.")
+			return
+		}
+		if loadConfig().MasterStopped {
+			log.Printf("[amuran-watchdog] MasterStopped persisted; supervisor exiting.")
+			return
+		}
+		log.Printf("[amuran-watchdog] worker ended unexpectedly (%v); restarting in 2s...", waitErr)
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func isLoopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func main() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(64 << 20)
 	importDoc := flag.String("import", "", "Import .veyonauth onboarding document and auto-connect")
 	importPEM := flag.String("import-pem", "", "Import real Veyon public .pem key file")
 	coMasterPEM := flag.String("add-comaster", "", "Authorize an additional Co-Master public .pem key")
+	password := flag.String("password", "", "Import password / Master Admin password")
 	keyName := flag.String("key-name", "", "Key name")
 	relayURL := flag.String("relay", "", "WAN Relay WebSocket URL")
 	location := flag.String("location", "", "Classroom/location name")
-	listen := flag.String("listen", "", "LAN direct WebSocket listen address (default :11100)")
+	listen := flag.String("listen", "", "LAN direct WebSocket listen address (default :12100)")
+	networkMode := flag.String("network-mode", "", "Network mode: auto (default) or lan_only")
 	readOnly := flag.Bool("read-only", false, "View-only mode: disable remote input, app launch, and power control")
 	noPrompt := flag.Bool("no-prompt", false, "Do not open GUI file dialog when unconfigured")
+	background := flag.Bool("background", false, "Launch background resilient watchdog and exit immediately")
+	watchdog := flag.Bool("watchdog", false, "Run supervised background watchdog loop restarting unexpected exits")
+	worker := flag.Bool("worker", false, "Internal supervised worker mode")
+	noStartup := flag.Bool("no-startup", false, "Do not register Windows HKCU Run startup entry")
 	flag.Parse()
 
 	ks := crypto.NewKeyStore(crypto.DefaultKeyStoreDir())
 	cfg := loadConfig()
 	rt := newAgentRuntime(cfg, ks)
+	rt.noStartup = *noStartup
+
+	suffix := ""
+	if *listen != "" && *listen != ":12100" {
+		suffix = "_" + strconv.Itoa(listenPort(*listen))
+	}
 
 	if *importDoc != "" {
 		b, err := os.ReadFile(*importDoc)
 		if err != nil {
 			log.Fatalf("failed to read onboarding doc: %v", err)
 		}
-		if err := rt.applyOnboardingDoc(b); err != nil {
+		if err := importDocInteractive(rt, b, *password, !*noPrompt); err != nil {
 			log.Fatalf("invalid onboarding doc: %v", err)
 		}
-		log.Printf("[amuran-agent] imported onboarding doc: key=%s authorized_masters=%d relay=%s",
-			rt.cfg.KeyName, len(rt.cfg.AuthorizedMasters), rt.cfg.RelayURL)
+		log.Printf("[amuran-agent] imported onboarding doc: key=%s network_mode=%s authorized_masters=%d relay=%s",
+			rt.cfg.KeyName, rt.cfg.NetworkMode, len(rt.cfg.AuthorizedMasters), rt.cfg.RelayURL)
 	}
 
 	if *importPEM != "" {
 		if *keyName == "" {
 			log.Fatal("--key-name is required with --import-pem")
+		}
+		if rt.cfg.AdminHashB64 != "" {
+			pw := *password
+			if pw == "" && !*noPrompt {
+				pw = win32.PromptPassword("AMURAN Monitor — Password Required", "Enter Master Password to update installed PEM keys:")
+			}
+			if pw == "" || !crypto.VerifyPassword(pw, rt.cfg.AdminHashB64) {
+				log.Fatal("rejected --import-pem: valid Master password required to overwrite existing protected setup")
+			}
 		}
 		b, err := os.ReadFile(*importPEM)
 		if err != nil {
@@ -953,6 +1300,7 @@ func main() {
 		rt.cfg.KeyName = info.Name
 		rt.cfg.Fingerprint = info.Fingerprint
 		rt.cfg.RoomID = info.Fingerprint
+		rt.cfg.MasterStopped = false
 		rt.cfg.AuthorizedMasters = append(rt.cfg.AuthorizedMasters, crypto.AuthorizedMaster{
 			KeyName:      info.Name,
 			Role:         "primary_master",
@@ -962,6 +1310,7 @@ func main() {
 		_ = saveConfig(rt.cfg)
 		rt.mu.Unlock()
 		rt.reloadAuthorizedKeys()
+		rt.registerStartupIfConfigured()
 	}
 
 	if *coMasterPEM != "" {
@@ -1002,6 +1351,9 @@ func main() {
 	if *listen != "" {
 		rt.cfg.ListenAddr = *listen
 	}
+	if *networkMode == "lan_only" || *networkMode == "auto" {
+		rt.cfg.NetworkMode = *networkMode
+	}
 	if *readOnly {
 		rt.cfg.ReadOnly = true
 	}
@@ -1009,32 +1361,64 @@ func main() {
 	hasKeys := len(rt.authKeys) > 0
 	rt.mu.Unlock()
 
-	// Normal-user auto-onboarding when double-clicked without CLI arguments
+	// Normal-user auto-onboarding before backgrounding if unconfigured
 	if !hasKeys && *importDoc == "" && *importPEM == "" {
 		if nearby := autoFindOnboardingNearby(); nearby != "" {
 			if b, err := os.ReadFile(nearby); err == nil {
-				if err := rt.applyOnboardingDoc(b); err == nil {
+				if err := importDocInteractive(rt, b, *password, !*noPrompt); err == nil {
 					log.Printf("[amuran-agent] auto-imported nearby onboarding file: %s", nearby)
 					hasKeys = true
 				}
 			}
 		}
-		if !hasKeys && !*noPrompt {
+		if !hasKeys && !*noPrompt && !*worker {
 			if picked, err := win32.OpenFileDialog("AMURAN Monitor Student — Select Onboarding File (.veyonauth)"); err == nil && picked != "" {
 				if b, err := os.ReadFile(picked); err == nil {
-					if err := rt.applyOnboardingDoc(b); err == nil {
+					if err := importDocInteractive(rt, b, *password, true); err == nil {
 						log.Printf("[amuran-agent] imported selected file: %s", picked)
 						hasKeys = true
+					} else if err != nil {
+						win32.ShowTextMessage("AMURAN Monitor — Import Failed", "Could not import onboarding document:\n"+err.Error())
 					}
 				}
 			}
 		}
 	}
 
+	if *background {
+		exe, err := os.Executable()
+		if err != nil {
+			log.Fatalf("cannot resolve executable: %v", err)
+		}
+		wArgs := append([]string{"--watchdog", "--no-prompt"}, forwardWorkerArgs(*listen, *relayURL, *location, *readOnly, *noStartup)[2:]...)
+		if err := win32.LaunchHiddenDetached(exe, wArgs...); err != nil {
+			log.Fatalf("failed to launch background watchdog: %v", err)
+		}
+		log.Printf("[amuran-agent] background resilient watchdog launched.")
+		return
+	}
+
+	if *watchdog {
+		runWatchdog(suffix, forwardWorkerArgs(*listen, *relayURL, *location, *readOnly, *noStartup))
+		return
+	}
+
+	mh, acquired := win32.AcquireSingleInstanceMutex(`Local\AMURANMonitorAgent` + suffix)
+	if !acquired {
+		log.Printf("[amuran-agent] already running in background (single-instance mutex held); exiting duplicate.")
+		return
+	}
+	rt.mutexHandle = mh
+	defer win32.ReleaseMutexHandle(mh)
+
+	if hasKeys && !rt.cfg.MasterStopped {
+		rt.registerStartupIfConfigured()
+	}
+
 	if !hasKeys {
 		log.Printf("[amuran-agent] SECURITY FAIL-CLOSED: 0 authorized master keys installed. Open http://127.0.0.1%s to import .veyonauth.", rt.cfg.ListenAddr)
 	} else {
-		log.Printf("[amuran-agent] loaded %d authorized master key(s) (E2EE AES-256-GCM + RSA-4096)", len(rt.authKeys))
+		log.Printf("[amuran-agent] loaded %d authorized master key(s) (mode=%s, E2EE AES-256-GCM + RSA-4096)", len(rt.authKeys), rt.cfg.NetworkMode)
 	}
 
 	startLANDiscoveryResponder(rt)
@@ -1055,18 +1439,69 @@ func main() {
 				http.Error(w, "POST required", 405)
 				return
 			}
-			var buf []byte
-			buf, _ = os.ReadFile(os.DevNull)
-			_ = buf
-			tmp := make([]byte, 1024*1024)
-			n, _ := r.Body.Read(tmp)
-			if err := rt.applyOnboardingDoc(tmp[:n]); err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error())))
+			body, err := io.ReadAll(io.LimitReader(r.Body, 2*1024*1024))
+			if err != nil {
+				http.Error(w, "read failed", 400)
 				return
 			}
+			docBytes := body
+			pw := r.Header.Get("X-Import-Password")
+			if pw == "" {
+				pw = r.URL.Query().Get("password")
+			}
+			var wrapped struct {
+				Doc      json.RawMessage `json:"doc"`
+				Password string          `json:"password"`
+			}
+			if json.Unmarshal(body, &wrapped) == nil && len(wrapped.Doc) > 0 {
+				var docStr string
+				if json.Unmarshal(wrapped.Doc, &docStr) == nil && docStr != "" {
+					docBytes = []byte(docStr)
+				} else {
+					docBytes = wrapped.Doc
+				}
+				if wrapped.Password != "" {
+					pw = wrapped.Password
+				}
+			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			if err := rt.applyOnboardingDoc(docBytes, pw); err != nil {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "network_mode": rt.cfg.NetworkMode, "startup_enabled": rt.cfg.StartupEnabled})
+		})
+		mux.HandleFunc("/request-permission", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" {
+				http.Error(w, "POST required", 405)
+				return
+			}
+			if !isLoopbackRequest(r) {
+				http.Error(w, "loopback required", 403)
+				return
+			}
+			var req struct {
+				Action   string `json:"action"`
+				Password string `json:"password"`
+				Reason   string `json:"reason"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
+			if req.Action == "" {
+				req.Action = "uninstall"
+			}
+			approved, offline, via, msg := rt.requestMasterPermission(req.Action, req.Reason, req.Password)
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]interface{}{
+				"approved": approved,
+				"offline":  offline,
+				"via":      via,
+			}
+			if approved {
+				resp["message"] = msg
+			} else {
+				resp["error"] = msg
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		})
 		mux.HandleFunc("/ws/demo", func(w http.ResponseWriter, r *http.Request) {
 			c, err := ws.Upgrade(w, r)
@@ -1128,14 +1563,44 @@ func main() {
 		}
 	}()
 
-	// Outbound WAN Relay loop (auto-restarts when onboarding doc imported)
+	// Lightweight network/wake watcher so switching Wi-Fi/ISP triggers instant reconnect
+	go func() {
+		lip, tip, _ := detectNetwork()
+		prevNet := lip + "|" + tip
+		for {
+			time.Sleep(10 * time.Second)
+			l2, t2, _ := detectNetwork()
+			curNet := l2 + "|" + t2
+			if curNet != prevNet {
+				prevNet = curNet
+				log.Printf("[amuran-agent] network interface changed (%s); refreshing WAN relay link", curNet)
+				rt.mu.Lock()
+				rc := rt.relayConn
+				rt.mu.Unlock()
+				if rc != nil {
+					_ = rc.Close()
+				}
+				select {
+				case rt.relayTrig <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	// Outbound WAN Relay loop (auto-restarts when onboarding doc imported or network mode switched)
 	go func() {
 		for {
 			rt.mu.RLock()
 			rURL := rt.cfg.RelayURL
 			aid := rt.cfg.AgentID
+			nMode := rt.cfg.NetworkMode
+			stopped := rt.cfg.MasterStopped
 			rt.mu.RUnlock()
-			if rURL == "" {
+			if stopped {
+				return
+			}
+			if rURL == "" || nMode == "lan_only" {
 				select {
 				case <-rt.relayTrig:
 				case <-time.After(3 * time.Second):
@@ -1153,7 +1618,15 @@ func main() {
 				continue
 			}
 			log.Printf("[amuran-agent] connected to WAN relay!")
+			rt.mu.Lock()
+			rt.relayConn = c
+			rt.mu.Unlock()
 			rt.handleConn(c, "relay")
+			rt.mu.Lock()
+			if rt.relayConn == c {
+				rt.relayConn = nil
+			}
+			rt.mu.Unlock()
 			select {
 			case <-rt.relayTrig:
 			case <-time.After(1 * time.Second):
