@@ -17,6 +17,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -369,17 +370,22 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 	stop := make(chan struct{})
 	defer close(stop)
 
-	// Per-session E2EE screen streaming, ping keepalive & heartbeat loop
+	// Per-session E2EE screen streaming, dirty-frame skip, ping keepalive & heartbeat loop
 	go func() {
+		defer func() { _ = recover() }()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
 		lastFrame := time.Time{}
 		lastBeat := time.Time{}
 		lastPing := time.Now()
+		var lastHash uint64
+		var lastSentAt time.Time
+
 		for {
 			select {
 			case <-stop:
 				return
-			case <-time.After(120 * time.Millisecond):
-				now := time.Now()
+			case now := <-ticker.C:
 				if now.Sub(lastPing) >= 10*time.Second {
 					lastPing = now
 					if err := conn.WritePing(); err != nil {
@@ -411,16 +417,21 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 					continue // FAIL-CLOSED
 				}
 
-				interval := 1500 * time.Millisecond
-				quality := 45
+				interval := 2500 * time.Millisecond
+				quality := 42
+				maxW := 960
 				if anyHighFPS {
-					interval = 140 * time.Millisecond
-					quality = 68
+					interval = 100 * time.Millisecond
+					quality = 60
+					maxW = 1280
 				}
 				if now.Sub(lastFrame) >= interval {
 					lastFrame = now
-					jpegBytes, w, h, err := win32.CaptureScreenJPEG(quality)
-					if err == nil && len(jpegBytes) > 0 {
+					forceRefresh := now.Sub(lastSentAt) >= 15*time.Second
+					jpegBytes, w, h, newHash, changed, err := win32.CaptureScreenJPEGIfChanged(quality, maxW, lastHash, forceRefresh)
+					if err == nil && changed && len(jpegBytes) > 0 {
+						lastHash = newHash
+						lastSentAt = now
 						frameJSON, _ := json.Marshal(protocol.ScreenFrame{
 							AgentID:   a.cfg.AgentID,
 							Width:     w,
@@ -773,17 +784,19 @@ func handleInput(ev protocol.InputEvent) {
 	case "mouse_move":
 		win32.MoveMouseNorm(ev.X, ev.Y)
 	case "mouse_down":
-		win32.MoveMouseNorm(ev.X, ev.Y)
-		win32.MouseButton(ev.Button, true)
+		win32.MouseButtonNorm(ev.X, ev.Y, ev.Button, true)
 	case "mouse_up":
-		win32.MoveMouseNorm(ev.X, ev.Y)
-		win32.MouseButton(ev.Button, false)
+		win32.MouseButtonNorm(ev.X, ev.Y, ev.Button, false)
 	case "mouse_wheel":
 		win32.MouseWheel(ev.Delta)
 	case "key_down":
 		win32.KeyEvent(ev.KeyCode, true)
 	case "key_up":
 		win32.KeyEvent(ev.KeyCode, false)
+	case "text":
+		win32.TypeText(ev.Text)
+	case "key_combo":
+		win32.SendKeyCombo(ev.Combo)
 	}
 }
 
@@ -889,6 +902,8 @@ else if(m.type==='demo_end'){document.body.innerHTML='<div style="margin:auto;co
 </script></body></html>`
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(64 << 20)
 	importDoc := flag.String("import", "", "Import .veyonauth onboarding document and auto-connect")
 	importPEM := flag.String("import-pem", "", "Import real Veyon public .pem key file")
 	coMasterPEM := flag.String("add-comaster", "", "Authorize an additional Co-Master public .pem key")

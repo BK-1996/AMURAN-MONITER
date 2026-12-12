@@ -263,17 +263,57 @@ function uploadDistributeFile(ev) {
 }
 
 // Remote View / Control
+let lastMouseMoveAt = 0;
+function updateRemoteHeader() {
+  const a = state.agents[state.remoteAgentId];
+  const isCtrl = state.remoteMode === 'control';
+  document.getElementById('remoteTitle').textContent = `${isCtrl ? 'Remote Control' : 'Remote View'} — ${a ? a.hostname : state.remoteAgentId}`;
+  const b = document.getElementById('remoteModeBadge');
+  b.textContent = state.inputPaused ? 'INPUT PAUSED' : (isCtrl ? 'FULL CONTROL' : 'VIEW ONLY');
+  b.className = 'badge ' + (isCtrl && !state.inputPaused ? 'ok' : 'warn');
+  document.getElementById('toggleRemoteModeBtn').textContent = isCtrl ? 'Switch to View Only' : 'Enable Control';
+  document.getElementById('pauseInputBtn').textContent = state.inputPaused ? 'Resume Input' : 'Pause Input';
+  document.getElementById('remoteImg').style.cursor = isCtrl && !state.inputPaused ? 'crosshair' : 'default';
+}
 function openRemote(mode) {
   const ids = Array.from(state.selected);
   if (ids.length === 0) { toast('Select a computer first'); return; }
   state.remoteAgentId = ids[0];
   state.remoteMode = mode;
-  const a = state.agents[state.remoteAgentId];
-  document.getElementById('remoteTitle').textContent = `${mode === 'control' ? 'Remote Control' : 'Remote View'} — ${a ? a.hostname : state.remoteAgentId}`;
+  state.inputPaused = false;
+  updateRemoteHeader();
   const img = document.getElementById('remoteImg');
   img.src = state.frames[state.remoteAgentId] || '';
   document.getElementById('remoteModal').classList.add('open');
+  setTimeout(() => img.focus(), 60);
   sendFeature(mode === 'control' ? 'ca00ad68-1709-4abe-85e2-48dff6ccf8a2' : 'a18e545b-1321-4d4e-ac34-adc421c6e9c8', 'start');
+}
+function toggleRemoteMode() {
+  state.remoteMode = state.remoteMode === 'control' ? 'view' : 'control';
+  updateRemoteHeader();
+  document.getElementById('remoteImg').focus();
+}
+function toggleInputPause() {
+  state.inputPaused = !state.inputPaused;
+  updateRemoteHeader();
+}
+function sendCombo(vks) {
+  if (!state.remoteAgentId || state.remoteMode !== 'control' || state.inputPaused || !state.ws) {
+    toast('Enable Control mode first');
+    return;
+  }
+  state.ws.send(JSON.stringify({ type: 'input', to: state.remoteAgentId, payload: { kind: 'key_combo', combo: vks } }));
+  document.getElementById('remoteImg').focus();
+}
+function promptTypeText() {
+  if (!state.remoteAgentId || state.remoteMode !== 'control' || state.inputPaused || !state.ws) {
+    toast('Enable Control mode first');
+    return;
+  }
+  const txt = prompt('Enter text to type onto the remote PC:');
+  if (txt) {
+    state.ws.send(JSON.stringify({ type: 'input', to: state.remoteAgentId, payload: { kind: 'text', text: txt } }));
+  }
 }
 function closeRemote() {
   if (state.remoteAgentId) {
@@ -289,26 +329,49 @@ function closeRemote() {
 
 const rImg = document.getElementById('remoteImg');
 function sendInput(ev) {
-  if (!state.remoteAgentId || state.remoteMode !== 'control' || !state.ws) return;
+  if (!state.remoteAgentId || state.remoteMode !== 'control' || state.inputPaused || !state.ws) return;
   state.ws.send(JSON.stringify({ type: 'input', to: state.remoteAgentId, payload: ev }));
 }
-rImg.addEventListener('mousemove', e => {
+function normCoords(e) {
   const r = rImg.getBoundingClientRect();
-  sendInput({ kind: 'mouse_move', x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
+  return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+}
+rImg.addEventListener('mousemove', e => {
+  const now = performance.now();
+  if (now - lastMouseMoveAt < 40) return;
+  lastMouseMoveAt = now;
+  const pt = normCoords(e);
+  sendInput({ kind: 'mouse_move', x: pt.x, y: pt.y });
 });
 rImg.addEventListener('mousedown', e => {
-  const r = rImg.getBoundingClientRect();
+  rImg.focus();
+  const pt = normCoords(e);
   const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
-  sendInput({ kind: 'mouse_down', button: btn, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
+  sendInput({ kind: 'mouse_down', button: btn, x: pt.x, y: pt.y });
 });
 rImg.addEventListener('mouseup', e => {
-  const r = rImg.getBoundingClientRect();
+  const pt = normCoords(e);
   const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
-  sendInput({ kind: 'mouse_up', button: btn, x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height });
+  sendInput({ kind: 'mouse_up', button: btn, x: pt.x, y: pt.y });
 });
+rImg.addEventListener('wheel', e => {
+  e.preventDefault();
+  sendInput({ kind: 'mouse_wheel', delta: e.deltaY < 0 ? 120 : -120 });
+}, { passive: false });
 rImg.addEventListener('contextmenu', e => e.preventDefault());
-rImg.addEventListener('keydown', e => { e.preventDefault(); sendInput({ kind: 'key_down', key_code: e.keyCode }); });
-rImg.addEventListener('keyup', e => { e.preventDefault(); sendInput({ kind: 'key_up', key_code: e.keyCode }); });
+rImg.addEventListener('keydown', e => {
+  e.preventDefault();
+  if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    sendInput({ kind: 'text', text: e.key });
+    return;
+  }
+  sendInput({ kind: 'key_down', key_code: e.keyCode });
+});
+rImg.addEventListener('keyup', e => {
+  e.preventDefault();
+  if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;
+  sendInput({ kind: 'key_up', key_code: e.keyCode });
+});
 
 // Key Manager
 async function loadKeys() {

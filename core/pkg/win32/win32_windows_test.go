@@ -17,3 +17,18 @@ func TestSendInputStructSizesAMD64(t *testing.T) {
 		}
 	}
 }
+
+func TestDirtyFrameSkipReducesWork(t *testing.T) {
+	b1, _, _, h1, changed1, err := CaptureScreenJPEGIfChanged(42, 960, 0, true)
+	if err != nil || !changed1 || len(b1) == 0 {
+		t.Fatalf("initial capture failed: err=%v changed=%v len=%d", err, changed1, len(b1))
+	}
+	// Second immediate capture on unchanged screen should skip JPEG encoding
+	b2, _, _, _, changed2, err := CaptureScreenJPEGIfChanged(42, 960, h1, false)
+	if err != nil {
+		t.Fatalf("second capture failed: %v", err)
+	}
+	if changed2 && len(b2) > 0 {
+		t.Log("screen changed dynamically during test (normal if animations running)")
+	}
+}

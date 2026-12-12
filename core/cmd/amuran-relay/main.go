@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -125,6 +126,8 @@ func (h *hub) route(sender *clientConn, raw []byte) {
 }
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(48 << 20)
 	listen := flag.String("listen", ":8443", "Relay listen address")
 	token := flag.String("token", "", "Optional shared access token for relay rooms")
 	flag.Parse()

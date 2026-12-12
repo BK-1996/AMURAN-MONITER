@@ -13,6 +13,14 @@ import (
 
 func ScreenSize() (int, int) { return 1280, 720 }
 
+func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, force bool) ([]byte, int, int, uint64, bool, error) {
+	if !force && lastHash == 1 {
+		return nil, 1280, 720, 1, false, nil
+	}
+	b, w, h, err := CaptureScreenJPEG(quality)
+	return b, w, h, 1, true, err
+}
+
 func CaptureScreenJPEG(quality int) ([]byte, int, int, error) {
 	img := image.NewRGBA(image.Rect(0, 0, 1280, 720))
 	for y := 0; y < 720; y++ {
@@ -25,12 +33,15 @@ func CaptureScreenJPEG(quality int) ([]byte, int, int, error) {
 	return out.Bytes(), 1280, 720, nil
 }
 
-func MoveMouseNorm(nx, ny float64)        {}
-func MouseButton(button string, down bool) {}
-func MouseWheel(delta int)                 {}
-func KeyEvent(vk int, down bool)           {}
-func LockScreen() error                    { return nil }
-func ShowTextMessage(title, msg string)    {}
+func MoveMouseNorm(nx, ny float64)                       {}
+func MouseButtonNorm(nx, ny float64, btn string, d bool) {}
+func MouseButton(button string, down bool)               {}
+func MouseWheel(delta int)                               {}
+func KeyEvent(vk int, down bool)                         {}
+func TypeText(text string)                               {}
+func SendKeyCombo(vks []int)                             {}
+func LockScreen() error                                  { return nil }
+func ShowTextMessage(title, msg string)                  {}
 func OpenFileDialog(title string) (string, error) {
 	return "", fmt.Errorf("file dialog only supported on Windows")
 }

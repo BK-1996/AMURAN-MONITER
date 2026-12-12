@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -332,6 +333,7 @@ func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 
 func (ms *masterServer) startReaperLoop() {
 	go func() {
+		defer func() { _ = recover() }()
 		for range time.Tick(5 * time.Second) {
 			now := time.Now()
 			ms.mu.Lock()
@@ -339,6 +341,7 @@ func (ms *masterServer) startReaperLoop() {
 				if a.Online && now.Sub(ms.lastSeenAt[id]) > 20*time.Second {
 					a.Online = false
 					delete(ms.agentSess, id)
+					delete(ms.frames, id)
 					ms.broadcastUI("agent_update", *a)
 				}
 			}
@@ -358,11 +361,15 @@ func (ms *masterServer) startDemoLoop() {
 
 	go func() {
 		defer func() {
+			_ = recover()
 			ms.demoMu.Lock()
 			ms.demoRunning = false
 			ms.demoMu.Unlock()
 		}()
-		for {
+		ticker := time.NewTicker(125 * time.Millisecond)
+		defer ticker.Stop()
+		var lastHash uint64
+		for range ticker.C {
 			ms.demoMu.Lock()
 			var ids []string
 			for id := range ms.demoTargets {
@@ -372,8 +379,9 @@ func (ms *masterServer) startDemoLoop() {
 			if len(ids) == 0 {
 				return
 			}
-			jpegBytes, w, h, err := win32.CaptureScreenJPEG(60)
-			if err == nil && len(jpegBytes) > 0 {
+			jpegBytes, w, h, newHash, changed, err := win32.CaptureScreenJPEGIfChanged(58, 1280, lastHash, false)
+			if err == nil && changed && len(jpegBytes) > 0 {
+				lastHash = newHash
 				df := protocol.DemoFrame{
 					Mode:      "fullscreen",
 					Width:     w,
@@ -385,7 +393,6 @@ func (ms *masterServer) startDemoLoop() {
 					_ = ms.sendToAgent(id, "demo_frame", df)
 				}
 			}
-			time.Sleep(140 * time.Millisecond)
 		}
 	}()
 }
@@ -612,6 +619,8 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(96 << 20)
 	listen := flag.String("listen", ":8080", "Master Web UI & API listen address")
 	uiDir := flag.String("ui-dir", "", "Path to UI directory")
 	flag.Parse()

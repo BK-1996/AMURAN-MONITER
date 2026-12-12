@@ -135,13 +135,15 @@ type CollectedFile struct {
 }
 
 type InputEvent struct {
-	Kind    string  `json:"kind"`
+	Kind    string  `json:"kind"` // mouse_move, mouse_down, mouse_up, mouse_wheel, key_down, key_up, text, key_combo
 	X       float64 `json:"x,omitempty"`
 	Y       float64 `json:"y,omitempty"`
 	Button  string  `json:"button,omitempty"`
 	Delta   int     `json:"delta,omitempty"`
 	KeyCode int     `json:"key_code,omitempty"`
 	Key     string  `json:"key,omitempty"`
+	Text    string  `json:"text,omitempty"`
+	Combo   []int   `json:"combo,omitempty"`
 }
 
 type DiscoveryBeacon struct {

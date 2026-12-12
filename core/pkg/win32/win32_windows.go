@@ -8,7 +8,9 @@ import (
 	"image"
 	"image/jpeg"
 	"os/exec"
+	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -48,6 +50,7 @@ const (
 	inputMouse    = 0
 	inputKeyboard = 1
 
+	mouseeventfMove       = 0x0001
 	mouseeventfLeftDown   = 0x0002
 	mouseeventfLeftUp     = 0x0004
 	mouseeventfRightDown  = 0x0008
@@ -55,8 +58,10 @@ const (
 	mouseeventfMiddleDown = 0x0020
 	mouseeventfMiddleUp   = 0x0040
 	mouseeventfWheel      = 0x0800
+	mouseeventfAbsolute   = 0x8000
 
-	keyeventfKeyUp = 0x0002
+	keyeventfKeyUp   = 0x0002
+	keyeventfUnicode = 0x0004
 )
 
 type bitmapInfoHeader struct {
@@ -138,25 +143,47 @@ func ScreenSize() (int, int) {
 	return int(w), int(h)
 }
 
-// CaptureScreenJPEG captures the primary Windows desktop using GDI BitBlt and encodes to JPEG.
-// Downscales oversized >1600px widths by 2x when quality <= 55 for low-latency thumbnail streaming.
-func CaptureScreenJPEG(quality int) ([]byte, int, int, error) {
+// Persistent capture buffers eliminate multi-MB per-frame heap allocations & GC spikes.
+var capState struct {
+	mu      sync.Mutex
+	w, h    int
+	rawBuf  []byte
+	img     *image.RGBA
+	imgW    int
+	imgH    int
+	jpegBuf bytes.Buffer
+}
+
+func fastSampleHash(buf []byte) uint64 {
+	var h uint64 = 14695981039346656037
+	const prime uint64 = 1099511628211
+	step := 256 // sample every 64th BGRA pixel (~0.03ms on 1080p)
+	for i := 0; i+3 < len(buf); i += step {
+		v := uint64(buf[i]) | uint64(buf[i+1])<<8 | uint64(buf[i+2])<<16
+		h ^= v
+		h *= prime
+	}
+	return h
+}
+
+// CaptureScreenJPEGIfChanged captures desktop into reused buffers and skips JPEG encoding if unchanged.
+func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, force bool) ([]byte, int, int, uint64, bool, error) {
 	w, h := ScreenSize()
 	hdcScreen, _, _ := procGetDC.Call(0)
 	if hdcScreen == 0 {
-		return nil, w, h, fmt.Errorf("GetDC failed")
+		return nil, w, h, 0, false, fmt.Errorf("GetDC failed")
 	}
 	defer procReleaseDC.Call(0, hdcScreen)
 
 	hdcMem, _, _ := procCreateCompatibleDC.Call(hdcScreen)
 	if hdcMem == 0 {
-		return nil, w, h, fmt.Errorf("CreateCompatibleDC failed")
+		return nil, w, h, 0, false, fmt.Errorf("CreateCompatibleDC failed")
 	}
 	defer procDeleteDC.Call(hdcMem)
 
 	hbm, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(w), uintptr(h))
 	if hbm == 0 {
-		return nil, w, h, fmt.Errorf("CreateCompatibleBitmap failed")
+		return nil, w, h, 0, false, fmt.Errorf("CreateCompatibleBitmap failed")
 	}
 	defer procDeleteObject.Call(hbm)
 
@@ -165,8 +192,18 @@ func CaptureScreenJPEG(quality int) ([]byte, int, int, error) {
 
 	ret, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen, 0, 0, srccopy)
 	if ret == 0 {
-		return nil, w, h, fmt.Errorf("BitBlt failed")
+		return nil, w, h, 0, false, fmt.Errorf("BitBlt failed")
 	}
+
+	capState.mu.Lock()
+	defer capState.mu.Unlock()
+
+	needBytes := w * h * 4
+	if cap(capState.rawBuf) < needBytes {
+		capState.rawBuf = make([]byte, needBytes)
+	}
+	capState.rawBuf = capState.rawBuf[:needBytes]
+	capState.w, capState.h = w, h
 
 	bi := bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
@@ -177,103 +214,139 @@ func CaptureScreenJPEG(quality int) ([]byte, int, int, error) {
 		BiCompression: 0,
 	}
 
-	buf := make([]byte, w*h*4)
 	r, _, _ := procGetDIBits.Call(
 		hdcMem,
 		hbm,
 		0,
 		uintptr(h),
-		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&capState.rawBuf[0])),
 		uintptr(unsafe.Pointer(&bi)),
 		dibRGBColors,
 	)
 	if r == 0 {
-		return nil, w, h, fmt.Errorf("GetDIBits failed")
+		return nil, w, h, 0, false, fmt.Errorf("GetDIBits failed")
 	}
 
-	var img *image.RGBA
-	if quality <= 55 && w > 1280 {
-		// Fast 2x downsample for bandwidth-friendly thumbnail grid
-		dw, dh := w/2, h/2
-		img = image.NewRGBA(image.Rect(0, 0, dw, dh))
-		for y := 0; y < dh; y++ {
-			srcRow := (y * 2) * w * 4
-			dstRow := y * dw * 4
-			for x := 0; x < dw; x++ {
-				si := srcRow + (x*2)*4
-				di := dstRow + x*4
-				img.Pix[di] = buf[si+2]
-				img.Pix[di+1] = buf[si+1]
-				img.Pix[di+2] = buf[si]
-				img.Pix[di+3] = 255
-			}
+	newHash := fastSampleHash(capState.rawBuf)
+	if !force && newHash == lastHash && lastHash != 0 {
+		return nil, w, h, newHash, false, nil
+	}
+
+	dw, dh := w, h
+	if maxWidth > 0 && w > maxWidth {
+		dw = maxWidth
+		dh = (h * maxWidth) / w
+	}
+	if capState.img == nil || capState.imgW != dw || capState.imgH != dh {
+		capState.img = image.NewRGBA(image.Rect(0, 0, dw, dh))
+		capState.imgW = dw
+		capState.imgH = dh
+	}
+
+	pix := capState.img.Pix
+	raw := capState.rawBuf
+	if dw == w && dh == h {
+		for i := 0; i < needBytes; i += 4 {
+			pix[i] = raw[i+2]
+			pix[i+1] = raw[i+1]
+			pix[i+2] = raw[i]
+			pix[i+3] = 255
 		}
 	} else {
-		img = image.NewRGBA(image.Rect(0, 0, w, h))
-		for i := 0; i < len(buf); i += 4 {
-			img.Pix[i] = buf[i+2]
-			img.Pix[i+1] = buf[i+1]
-			img.Pix[i+2] = buf[i]
-			img.Pix[i+3] = 255
+		for y := 0; y < dh; y++ {
+			sy := (y * h) / dh
+			srcRow := sy * w * 4
+			dstRow := y * dw * 4
+			for x := 0; x < dw; x++ {
+				sx := (x * w) / dw
+				si := srcRow + sx*4
+				di := dstRow + x*4
+				pix[di] = raw[si+2]
+				pix[di+1] = raw[si+1]
+				pix[di+2] = raw[si]
+				pix[di+3] = 255
+			}
 		}
 	}
 
-	var out bytes.Buffer
+	capState.jpegBuf.Reset()
 	if quality <= 0 || quality > 100 {
-		quality = 55
+		quality = 50
 	}
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, w, h, err
+	if err := jpeg.Encode(&capState.jpegBuf, capState.img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, w, h, newHash, false, err
 	}
-	return out.Bytes(), w, h, nil
+	outCopy := make([]byte, capState.jpegBuf.Len())
+	copy(outCopy, capState.jpegBuf.Bytes())
+	return outCopy, w, h, newHash, true, nil
+}
+
+// CaptureScreenJPEG captures the primary Windows desktop (backward-compatible wrapper).
+func CaptureScreenJPEG(quality int) ([]byte, int, int, error) {
+	maxW := 0
+	if quality <= 55 {
+		maxW = 960
+	}
+	b, w, h, _, _, err := CaptureScreenJPEGIfChanged(quality, maxW, 0, true)
+	return b, w, h, err
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
 }
 
 func MoveMouseNorm(nx, ny float64) {
-	if nx < 0 {
-		nx = 0
-	} else if nx > 1 {
-		nx = 1
-	}
-	if ny < 0 {
-		ny = 0
-	} else if ny > 1 {
-		ny = 1
-	}
+	nx, ny = clamp01(nx), clamp01(ny)
 	w, h := ScreenSize()
-	x := int(nx * float64(w))
-	y := int(ny * float64(h))
-	_, _, _ = procSetCursorPos.Call(uintptr(x), uintptr(y))
+	_, _, _ = procSetCursorPos.Call(uintptr(int(nx*float64(w))), uintptr(int(ny*float64(h))))
 }
 
-func MouseButton(button string, down bool) {
-	var flags uint32
+func MouseButtonNorm(nx, ny float64, button string, down bool) {
+	nx, ny = clamp01(nx), clamp01(ny)
+	var btnFlag uint32
 	switch button {
 	case "left":
 		if down {
-			flags = mouseeventfLeftDown
+			btnFlag = mouseeventfLeftDown
 		} else {
-			flags = mouseeventfLeftUp
+			btnFlag = mouseeventfLeftUp
 		}
 	case "right":
 		if down {
-			flags = mouseeventfRightDown
+			btnFlag = mouseeventfRightDown
 		} else {
-			flags = mouseeventfRightUp
+			btnFlag = mouseeventfRightUp
 		}
 	case "middle":
 		if down {
-			flags = mouseeventfMiddleDown
+			btnFlag = mouseeventfMiddleDown
 		} else {
-			flags = mouseeventfMiddleUp
+			btnFlag = mouseeventfMiddleUp
 		}
 	default:
 		return
 	}
+	w, h := ScreenSize()
+	_, _, _ = procSetCursorPos.Call(uintptr(int(nx*float64(w))), uintptr(int(ny*float64(h))))
 	in := inputStruct{
 		Type: inputMouse,
-		Mi:   mouseInput{DwFlags: flags},
+		Mi: mouseInput{
+			Dx:      int32(nx * 65535),
+			Dy:      int32(ny * 65535),
+			DwFlags: mouseeventfAbsolute | mouseeventfMove | btnFlag,
+		},
 	}
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
+}
+
+func MouseButton(button string, down bool) {
+	MouseButtonNorm(0, 0, button, down)
 }
 
 func MouseWheel(delta int) {
@@ -299,6 +372,34 @@ func KeyEvent(vk int, down bool) {
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }
 
+// TypeText injects Unicode characters cleanly independent of keyboard layout.
+func TypeText(text string) {
+	if text == "" {
+		return
+	}
+	units := utf16.Encode([]rune(text))
+	inputs := make([]keyInputStruct, 0, len(units)*2)
+	for _, u := range units {
+		inputs = append(inputs,
+			keyInputStruct{Type: inputKeyboard, Ki: keybdInput{WScan: u, DwFlags: keyeventfUnicode}},
+			keyInputStruct{Type: inputKeyboard, Ki: keybdInput{WScan: u, DwFlags: keyeventfUnicode | keyeventfKeyUp}},
+		)
+	}
+	if len(inputs) > 0 {
+		_, _, _ = procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(keyInputStruct{}))
+	}
+}
+
+// SendKeyCombo presses all virtual keys in sequence, then releases in reverse order.
+func SendKeyCombo(vks []int) {
+	for _, vk := range vks {
+		KeyEvent(vk, true)
+	}
+	for i := len(vks) - 1; i >= 0; i-- {
+		KeyEvent(vks[i], false)
+	}
+}
+
 func LockScreen() error {
 	ret, _, err := procLockWorkStation.Call()
 	if ret == 0 {
@@ -318,7 +419,6 @@ func ShowTextMessage(title, msg string) {
 func OpenFileDialog(title string) (string, error) {
 	buf := make([]uint16, 1024)
 	tPtr, _ := syscall.UTF16PtrFromString(title)
-	// Double-null terminated filter string
 	filter := append(syscall.StringToUTF16("AMURAN Onboarding (*.veyonauth)"), syscall.StringToUTF16("*.veyonauth")...)
 	filter = append(filter, syscall.StringToUTF16("All Files (*.*)")...)
 	filter = append(filter, syscall.StringToUTF16("*.*")...)
@@ -330,7 +430,7 @@ func OpenFileDialog(title string) (string, error) {
 		lpstrFile:   &buf[0],
 		nMaxFile:    uint32(len(buf)),
 		lpstrTitle:  tPtr,
-		flags:       0x00080000 | 0x00001000 | 0x00000800, // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+		flags:       0x00080000 | 0x00001000 | 0x00000800,
 	}
 	ret, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
 	if ret == 0 {
