@@ -29,9 +29,12 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -84,6 +87,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
 
     private final Map<String, TileHolder> tileMap = new LinkedHashMap<>();
     private final ExecutorService bgExec = Executors.newCachedThreadPool();
+    private boolean autoScannedOnce = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -125,6 +129,11 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         super.onResume();
         mgr.addListener(this);
         refreshAllUi();
+        if (!autoScannedOnce && mgr.getClient().getIdentity() != null) {
+            autoScannedOnce = true;
+            mgr.reconnectKnownLanHosts();
+            runLanScan(true);
+        }
     }
 
     @Override
@@ -181,7 +190,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         lLp.rightMargin = AmuranUiKit.dp(this, 8);
         topRow.addView(liveCountPill, lLp);
 
-        Button scanBtn = AmuranUiKit.makePillAction(this, "Scan", "primary", v -> runLanScan());
+        Button scanBtn = AmuranUiKit.makePillAction(this, "Scan", "primary", v -> runLanScan(false));
         topRow.addView(scanBtn);
 
         hdr.addView(topRow);
@@ -323,6 +332,13 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
                 Toast.makeText(this, "Enter Student PC IP", Toast.LENGTH_SHORT).show();
                 return;
             }
+            AmuranMasterClient.AgentState existing = mgr.getClient().findAgentByIp(host);
+            if (existing != null && existing.online && existing.e2eeActive) {
+                Toast.makeText(this, "Already connected to " + (existing.hostname.isEmpty() ? host : existing.hostname), Toast.LENGTH_SHORT).show();
+                openCinemaView(existing.id);
+                return;
+            }
+            mgr.rememberLanHost(host);
             mgr.getClient().connectLanAgent("", host, 12100);
             Toast.makeText(this, "Connecting to " + host + ":12100...", Toast.LENGTH_SHORT).show();
             switchTab(0);
@@ -421,11 +437,17 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
             identitySummaryView.setText("No Master Key yet. Tap Generate Key, then Export .amuranauth for Students.");
             return;
         }
+        if (keyNameInput != null && !id.keyName.isEmpty() && ("classroom1".equals(keyNameInput.getText().toString().trim()) || keyNameInput.getText().toString().trim().isEmpty())) {
+            keyNameInput.setText(id.keyName);
+        }
+        if (locationInput != null && !id.location.isEmpty() && ("Lab-01".equals(locationInput.getText().toString().trim()) || locationInput.getText().toString().trim().isEmpty())) {
+            locationInput.setText(id.location);
+        }
         if (relayUrlInput.getText().toString().isEmpty() && !mgr.getClient().getRelayUrl().isEmpty()) {
             relayUrlInput.setText(mgr.getClient().getRelayUrl());
         }
         String shortFp = id.fingerprint.length() > 14 ? id.fingerprint.substring(0, 14) + "..." : id.fingerprint;
-        identitySummaryView.setText("Active: " + id.keyName + " (RSA-4096) · ID " + shortFp);
+        identitySummaryView.setText("Active & Saved: " + id.keyName + " (RSA-4096) · ID " + shortFp + "\nEnrolled students keep monitoring automatically — tap Export .amuranauth for more PCs.");
     }
 
     /**
@@ -433,12 +455,22 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
      */
     private void syncAgentTiles() {
         List<AmuranMasterClient.AgentState> list = mgr.getClient().getAgentsSnapshot();
+        Set<String> activeIds = new HashSet<>();
+        for (AmuranMasterClient.AgentState st : list) {
+            activeIds.add(st.id);
+        }
+        for (String oldId : new ArrayList<>(tileMap.keySet())) {
+            if (!activeIds.contains(oldId)) {
+                TileHolder removed = tileMap.remove(oldId);
+                if (removed != null) agentsHost.removeView(removed.card);
+            }
+        }
         if (list.isEmpty()) {
             emptyStateCard.setVisibility(View.VISIBLE);
             boolean hasKey = mgr.getClient().getIdentity() != null;
             emptyTitleTv.setText(hasKey ? "Waiting for Student PCs" : "Generate Your Master Key");
             emptyBodyTv.setText(hasKey
-                    ? "Import " + mgr.getClient().getIdentity().keyName + ".amuranauth on each Student PC, then tap Scan at top right."
+                    ? "Import " + mgr.getClient().getIdentity().keyName + ".amuranauth on each Student PC (only once — it stays connected automatically)."
                     : "Go to Key & Cross-ISP -> tap Generate Key -> tap Export .amuranauth -> import on Student PC.");
             emptyActionBtn.setVisibility(hasKey ? View.GONE : View.VISIBLE);
             return;
@@ -503,39 +535,53 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         th.card.addView(screenWrap, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, h169));
 
-        // Clean single-row footer matching approved preview
+        // Clean footer: Title/Meta on top row, Watch / Stop / Remove pills cleanly spaced below
         LinearLayout foot = new LinearLayout(this);
-        foot.setOrientation(LinearLayout.HORIZONTAL);
-        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setOrientation(LinearLayout.VERTICAL);
         foot.setPadding(AmuranUiKit.dp(this, 14), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 14), AmuranUiKit.dp(this, 11));
 
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
         th.titleTv = new TextView(this);
         th.titleTv.setTextColor(0xFFFFFFFF);
         th.titleTv.setTextSize(14);
         th.titleTv.setTypeface(Typeface.DEFAULT_BOLD);
         th.metaTv = AmuranUiKit.makeMutedText(this, "", 11.5f);
-        textCol.addView(th.titleTv);
-        textCol.addView(th.metaTv);
-        foot.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        foot.addView(th.titleTv);
+        foot.addView(th.metaTv);
+
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = AmuranUiKit.dp(this, 8);
 
         Button watchBtn = AmuranUiKit.makePillAction(this, "Watch", "primary", v -> openCinemaView(agentId));
-        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         wLp.rightMargin = AmuranUiKit.dp(this, 6);
-        foot.addView(watchBtn, wLp);
+        actionRow.addView(watchBtn, wLp);
 
         Button stopBtn = AmuranUiKit.makePillAction(this, "Stop", "danger", v -> confirmStopStudent(agentId));
-        foot.addView(stopBtn);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        sLp.rightMargin = AmuranUiKit.dp(this, 6);
+        actionRow.addView(stopBtn, sLp);
+
+        Button remBtn = AmuranUiKit.makePillAction(this, "Remove", "normal", v -> confirmRemoveStudent(agentId));
+        actionRow.addView(remBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        foot.addView(actionRow, arLp);
 
         th.card.addView(foot);
         return th;
     }
 
     private void openCinemaView(String agentId) {
+        AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
         Intent it = new Intent(MainActivity.this, RemoteViewActivity.class);
+        it.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         it.putExtra(RemoteViewActivity.EXTRA_AGENT_ID, agentId);
+        if (st != null) {
+            String hostIp = !st.localIp.isEmpty() ? st.localIp : st.tailscaleIp;
+            it.putExtra(RemoteViewActivity.EXTRA_HOST_IP, hostIp);
+        }
         startActivity(it);
     }
 
@@ -616,6 +662,31 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
                 .show();
     }
 
+    private void confirmRemoveStudent(final String agentId) {
+        AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
+        String label = (st != null && !st.hostname.isEmpty()) ? st.hostname : agentId;
+        String ip = st != null ? st.localIp : "";
+        new AlertDialog.Builder(this)
+                .setTitle("Remove " + label)
+                .setMessage("Remove this Student PC from AMURAN Monitor?\n\n• Remove: hides/disconnects from this app.\n• Unpair & Remove: also unpairs this Master key from the Student PC.")
+                .setPositiveButton("Remove", (d, w) -> {
+                    mgr.forgetLanHost(ip);
+                    mgr.getClient().removeStudent(agentId, false);
+                    syncAgentTiles();
+                    refreshHeaderBadges();
+                    Toast.makeText(this, "Removed " + label, Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Unpair & Remove", (d, w) -> {
+                    mgr.forgetLanHost(ip);
+                    mgr.getClient().removeStudent(agentId, true);
+                    syncAgentTiles();
+                    refreshHeaderBadges();
+                    Toast.makeText(this, "Unpaired and removed " + label, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void saveRelayAndConnect() {
         String rUrl = relayUrlInput.getText().toString().trim();
         AmuranCrypto.MasterBundle id = mgr.getClient().getIdentity();
@@ -652,18 +723,37 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         });
     }
 
-    private void runLanScan() {
-        Toast.makeText(this, "Scanning class Wi-Fi...", Toast.LENGTH_SHORT).show();
+    private void runLanScan(final boolean silent) {
+        if (!silent) {
+            Toast.makeText(this, "Scanning class Wi-Fi...", Toast.LENGTH_SHORT).show();
+        }
         bgExec.execute(() -> {
             List<Map<String, Object>> found = mgr.getClient().scanLanAgentsSync();
             runOnUiThread(() -> {
-                Toast.makeText(this, "Found " + found.size() + " Student PC(s)", Toast.LENGTH_SHORT).show();
+                if (!silent) {
+                    Toast.makeText(this, "Found " + found.size() + " Student PC(s)", Toast.LENGTH_SHORT).show();
+                }
                 syncAgentTiles();
             });
         });
     }
 
     private void generateAndroidKey() {
+        AmuranCrypto.MasterBundle existing = mgr.getClient().getIdentity();
+        if (existing != null && !existing.privateKeyPem.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Master Key Already Active")
+                    .setMessage("Key \"" + existing.keyName + "\" is already saved.\n\nAlready-enrolled Student PCs will continue connecting without regenerating. Only replace if you want a brand new key.")
+                    .setPositiveButton("Use Export Instead", (d, w) -> exportOnboardingDoc())
+                    .setNeutralButton("Generate New Key", (d, w) -> performGenerateAndroidKey())
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        performGenerateAndroidKey();
+    }
+
+    private void performGenerateAndroidKey() {
         String keyName = keyNameInput.getText().toString().trim();
         String loc = locationInput.getText().toString().trim();
         String rUrl = relayUrlInput.getText().toString().trim();

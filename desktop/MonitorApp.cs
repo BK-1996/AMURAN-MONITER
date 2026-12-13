@@ -21,8 +21,9 @@ namespace AmuranDesktop
 {
     public class RemoteControlWindow : Window
     {
-        private readonly string _agentId;
-        private readonly string _hostname;
+        private string _agentId;
+        private string _hostname;
+        private string _hostIp;
         private readonly ApiClient _api;
         private readonly Func<string, object, Task> _sendInputWs;
         private readonly Action _onClosedCb;
@@ -31,6 +32,7 @@ namespace AmuranDesktop
         private bool _inputPaused;
         private bool _isFullscreen;
         private readonly Image _screenImg;
+        private readonly TextBlock _hostLabel;
         private readonly TextBlock _modeBadgeText;
         private readonly Border _modeBadgeBorder;
         private readonly Button _toggleModeBtn;
@@ -38,11 +40,14 @@ namespace AmuranDesktop
         private DateTime _lastMoveUtc = DateTime.MinValue;
 
         public string AgentId { get { return _agentId; } }
+        public string HostIp { get { return _hostIp; } }
+        public bool IsControlMode { get { return _controlMode; } }
 
-        public RemoteControlWindow(string agentId, string hostname, bool initialControl, ApiClient api, BitmapImage initialFrame, Func<string, object, Task> sendInputWs, Action onClosedCb)
+        public RemoteControlWindow(string agentId, string hostname, string hostIp, bool initialControl, ApiClient api, BitmapImage initialFrame, Func<string, object, Task> sendInputWs, Action onClosedCb)
         {
             _agentId = agentId;
             _hostname = string.IsNullOrEmpty(hostname) ? agentId : hostname;
+            _hostIp = hostIp ?? "";
             _controlMode = initialControl;
             _api = api;
             _sendInputWs = sendInputWs;
@@ -76,7 +81,8 @@ namespace AmuranDesktop
                 Margin = new Thickness(12, 10, 12, 0)
             };
             var hdrRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            hdrRow.Children.Add(new TextBlock { Text = _hostname, FontWeight = FontWeights.Bold, FontSize = 13.5, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+            _hostLabel = new TextBlock { Text = _hostname, FontWeight = FontWeights.Bold, FontSize = 13.5, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            hdrRow.Children.Add(_hostLabel);
             _modeBadgeBorder = NativeUI.MakeBadge(Icons.Shield, "VIEW ONLY", "warn", out _modeBadgeText);
             _modeBadgeBorder.Margin = new Thickness(0, 0, 8, 0);
             hdrRow.Children.Add(_modeBadgeBorder);
@@ -156,6 +162,23 @@ namespace AmuranDesktop
         public void SetFrame(BitmapImage img)
         {
             _screenImg.Source = img;
+        }
+
+        public void ReuseForSession(string agentId, string hostname, string hostIp, bool controlMode, BitmapImage img)
+        {
+            if (!string.IsNullOrEmpty(agentId)) _agentId = agentId;
+            if (!string.IsNullOrEmpty(hostname))
+            {
+                _hostname = hostname;
+                _hostLabel.Text = _hostname;
+            }
+            if (!string.IsNullOrEmpty(hostIp)) _hostIp = hostIp;
+            _controlMode = controlMode;
+            if (img != null) _screenImg.Source = img;
+            UpdateHeader();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            FocusImage();
         }
 
         private bool CanSendInput() { return _controlMode && !_inputPaused; }
@@ -508,6 +531,7 @@ namespace AmuranDesktop
                 await RefreshComputersInitialAsync();
                 await LoadPendingPermissionsAsync();
                 StartWsLoop();
+                try { await _api.PostJson("/api/computers/scan", new Dictionary<string, object>()); } catch { }
             };
         }
 
@@ -771,6 +795,44 @@ namespace AmuranDesktop
             }
         }
 
+        private static bool IsNonLoopbackIp(string ip)
+        {
+            if (string.IsNullOrEmpty(ip)) return false;
+            string s = ip.Trim();
+            return s != "127.0.0.1" && s != "::1" && s != "0.0.0.0";
+        }
+
+        private void UpsertAgentDedup(string id, Dictionary<string, object> data)
+        {
+            string newIp = ApiClient.Str(data, "local_ip");
+            string newTs = ApiClient.Str(data, "tailscale_ip");
+            var dupIds = new List<string>();
+            foreach (var kv in _agents)
+            {
+                if (kv.Key == id) continue;
+                string oIp = ApiClient.Str(kv.Value, "local_ip");
+                string oTs = ApiClient.Str(kv.Value, "tailscale_ip");
+                if ((IsNonLoopbackIp(newIp) && newIp == oIp) || (IsNonLoopbackIp(newTs) && newTs == oTs))
+                {
+                    dupIds.Add(kv.Key);
+                }
+            }
+            foreach (var oldId in dupIds)
+            {
+                _agents.Remove(oldId);
+                if (_frames.ContainsKey(oldId) && !_frames.ContainsKey(id)) _frames[id] = _frames[oldId];
+                _frames.Remove(oldId);
+                if (_selected.Remove(oldId)) _selected.Add(id);
+                if (_remoteWin != null && _remoteWin.AgentId == oldId)
+                {
+                    BitmapImage curBmp;
+                    _frames.TryGetValue(id, out curBmp);
+                    _remoteWin.ReuseForSession(id, ApiClient.Str(data, "hostname", id), newIp, _remoteWin.IsControlMode, curBmp);
+                }
+            }
+            _agents[id] = data;
+        }
+
         private async Task RefreshComputersInitialAsync()
         {
             try
@@ -785,7 +847,7 @@ namespace AmuranDesktop
                         if (a != null)
                         {
                             string id = ApiClient.Str(a, "id");
-                            if (!string.IsNullOrEmpty(id)) _agents[id] = a;
+                            if (!string.IsNullOrEmpty(id)) UpsertAgentDedup(id, a);
                         }
                     }
                     RenderGrid();
@@ -924,12 +986,23 @@ namespace AmuranDesktop
                     string id = ApiClient.Str(payload, "id");
                     if (!string.IsNullOrEmpty(id))
                     {
-                        _agents[id] = payload;
+                        UpsertAgentDedup(id, payload);
                         if (ApiClient.Bool(payload, "monitoring_paused", false))
                         {
                             _frames.Remove(id);
                             if (_remoteWin != null && _remoteWin.AgentId == id) _remoteWin.SetFrame(null);
                         }
+                        RenderGrid();
+                    }
+                }
+                else if (typ == "agent_removed" && payload != null)
+                {
+                    string id = ApiClient.Str(payload, "id");
+                    if (!string.IsNullOrEmpty(id))
+                    {
+                        _agents.Remove(id);
+                        _frames.Remove(id);
+                        _selected.Remove(id);
                         RenderGrid();
                     }
                 }
@@ -1304,26 +1377,37 @@ namespace AmuranDesktop
             Dictionary<string, object> a;
             _agents.TryGetValue(id, out a);
             string host = ApiClient.Str(a, "hostname", id);
+            string hostIp = ApiClient.Str(a, "local_ip");
+            if (string.IsNullOrEmpty(hostIp)) hostIp = ApiClient.Str(a, "tailscale_ip");
             BitmapImage bmp;
             _frames.TryGetValue(id, out bmp);
 
-            if (_remoteWin != null) { try { _remoteWin.Close(); } catch { } }
-            _remoteWin = new RemoteControlWindow(id, host, control, _api, bmp, SendRemoteInputWs, async () =>
+            bool sameTarget = _remoteWin != null && (_remoteWin.AgentId == id || (IsNonLoopbackIp(hostIp) && hostIp == _remoteWin.HostIp));
+            if (sameTarget)
             {
-                _remoteWin = null;
-                try
+                _remoteWin.ReuseForSession(id, host, hostIp, control, bmp);
+            }
+            else
+            {
+                if (_remoteWin != null) { try { _remoteWin.Close(); } catch { } }
+                _remoteWin = new RemoteControlWindow(id, host, hostIp, control, _api, bmp, SendRemoteInputWs, async () =>
                 {
-                    await _api.PostJson("/api/feature", new Dictionary<string, object>
+                    var curId = _remoteWin != null ? _remoteWin.AgentId : id;
+                    _remoteWin = null;
+                    try
                     {
-                        { "agent_ids", new object[] { id } },
-                        { "feature_uid", "a18e545b-1321-4d4e-ac34-adc421c6e9c8" },
-                        { "action", "stop" }
-                    });
-                }
-                catch { }
-            });
-            _remoteWin.Icon = this.Icon;
-            _remoteWin.Show();
+                        await _api.PostJson("/api/feature", new Dictionary<string, object>
+                        {
+                            { "agent_ids", new object[] { curId } },
+                            { "feature_uid", "a18e545b-1321-4d4e-ac34-adc421c6e9c8" },
+                            { "action", "stop" }
+                        });
+                    }
+                    catch { }
+                });
+                _remoteWin.Icon = this.Icon;
+                _remoteWin.Show();
+            }
 
             await _api.PostJson("/api/feature", new Dictionary<string, object>
             {

@@ -6,6 +6,7 @@ import android.os.Handler;
 import android.os.Looper;
 import com.bk.amuran.core.AmuranCrypto;
 import com.bk.amuran.core.AmuranMasterClient;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
@@ -89,6 +90,32 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
         }
         if (!privPem.isEmpty()) {
             client.startRelayLoop();
+            reconnectKnownLanHosts();
+        }
+    }
+
+    public synchronized void rememberLanHost(String ip) {
+        if (!AmuranMasterClient.isNonLoopbackIp(ip)) return;
+        Set<String> set = new LinkedHashSet<>(prefs.getStringSet("known_lan_hosts", new LinkedHashSet<>()));
+        if (set.add(ip.trim())) {
+            prefs.edit().putStringSet("known_lan_hosts", set).apply();
+        }
+    }
+
+    public synchronized void forgetLanHost(String ip) {
+        if (!AmuranMasterClient.isNonLoopbackIp(ip)) return;
+        Set<String> set = new LinkedHashSet<>(prefs.getStringSet("known_lan_hosts", new LinkedHashSet<>()));
+        if (set.remove(ip.trim())) {
+            prefs.edit().putStringSet("known_lan_hosts", set).apply();
+        }
+    }
+
+    public void reconnectKnownLanHosts() {
+        Set<String> set = new LinkedHashSet<>(prefs.getStringSet("known_lan_hosts", new LinkedHashSet<>()));
+        for (String ip : set) {
+            if (AmuranMasterClient.isNonLoopbackIp(ip)) {
+                client.connectLanAgent("", ip, 12100);
+            }
         }
     }
 
@@ -128,6 +155,11 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
 
     @Override
     public void onAgentsChanged() {
+        for (AmuranMasterClient.AgentState st : client.getAgentsSnapshot()) {
+            if (st.online && AmuranMasterClient.isNonLoopbackIp(st.localIp) && "lan".equals(st.connectionMode)) {
+                rememberLanHost(st.localIp);
+            }
+        }
         mainHandler.post(() -> {
             for (AmuranMasterClient.Observer obs : listeners) obs.onAgentsChanged();
         });

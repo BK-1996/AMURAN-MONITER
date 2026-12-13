@@ -218,6 +218,24 @@ func (ms *masterServer) effectiveRoomSecret() string {
 	return sec
 }
 
+func isNonLoopbackIP(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	return ip != nil && !ip.IsLoopback() && !ip.IsUnspecified()
+}
+
+func sameAgentIP(a, b *protocol.AgentInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if isNonLoopbackIP(a.LocalIP) && isNonLoopbackIP(b.LocalIP) && a.LocalIP == b.LocalIP {
+		return true
+	}
+	if isNonLoopbackIP(a.TailscaleIP) && isNonLoopbackIP(b.TailscaleIP) && a.TailscaleIP == b.TailscaleIP {
+		return true
+	}
+	return false
+}
+
 func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 	var env protocol.Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
@@ -227,7 +245,30 @@ func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 	case "register", "heartbeat":
 		var info protocol.AgentInfo
 		if err := json.Unmarshal(env.Payload, &info); err == nil {
+			var removedIDs []string
 			ms.mu.Lock()
+			for oldID, oldInfo := range ms.agents {
+				if oldID != info.ID && sameAgentIP(oldInfo, &info) {
+					delete(ms.agents, oldID)
+					delete(ms.lastSeenAt, oldID)
+					delete(ms.lastAuthReq, oldID)
+					if oldFr, hasFr := ms.frames[oldID]; hasFr {
+						if ms.frames[info.ID] == nil {
+							frCopy := *oldFr
+							frCopy.AgentID = info.ID
+							ms.frames[info.ID] = &frCopy
+						}
+						delete(ms.frames, oldID)
+					}
+					if oldConn := ms.lanConns[oldID]; oldConn != nil && oldConn != conn {
+						_ = oldConn.Close()
+						delete(ms.lanConns, oldID)
+					}
+					delete(ms.lanWanted, oldID)
+					delete(ms.agentSess, oldID)
+					removedIDs = append(removedIDs, oldID)
+				}
+			}
 			ms.agents[info.ID] = &info
 			ms.lastSeenAt[info.ID] = time.Now()
 			_, hasSess := ms.agentSess[info.ID]
@@ -248,6 +289,9 @@ func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 				ms.lastAuthReq[info.ID] = time.Now()
 			}
 			ms.mu.Unlock()
+			for _, rid := range removedIDs {
+				ms.broadcastUI("agent_removed", map[string]string{"id": rid})
+			}
 			ms.broadcastUI("agent_update", info)
 			if canReq {
 				req, _ := protocol.MakeEnvelope("auth_request", ms.cfg.MasterID, info.ID, ms.effectiveRoomID(), nil)
@@ -568,6 +612,18 @@ func (ms *masterServer) connectLANComputer(comp ComputerEntry) {
 		port = 12100
 	}
 	ms.mu.Lock()
+	if isNonLoopbackIP(comp.Host) {
+		for existID, existInfo := range ms.agents {
+			if existInfo != nil && (existInfo.LocalIP == comp.Host || existInfo.TailscaleIP == comp.Host) {
+				if existInfo.Online && (ms.lanConns[existID] != nil || ms.agentSess[existID] != nil) {
+					comp.ID = existID
+					ms.lanWanted[existID] = comp
+					ms.mu.Unlock()
+					return
+				}
+			}
+		}
+	}
 	ms.lanWanted[comp.ID] = comp
 	if ms.lanLoops[comp.ID] {
 		ms.mu.Unlock()
@@ -1575,6 +1631,7 @@ func main() {
 
 	mux.HandleFunc("/api/computers/scan", func(w http.ResponseWriter, r *http.Request) {
 		found := scanLANAgents()
+		addedAny := false
 		for _, item := range found {
 			c := ComputerEntry{
 				ID:       item["agent_id"].(string),
@@ -1584,7 +1641,26 @@ func main() {
 				MAC:      item["mac"].(string),
 				Location: item["location"].(string),
 			}
+			if isNonLoopbackIP(c.Host) {
+				ms.mu.Lock()
+				replaced := false
+				for i, existing := range ms.cfg.Computers {
+					if existing.ID == c.ID || (existing.Host == c.Host && existing.Port == c.Port) {
+						ms.cfg.Computers[i] = c
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					ms.cfg.Computers = append(ms.cfg.Computers, c)
+				}
+				ms.mu.Unlock()
+				addedAny = true
+			}
 			ms.connectLANComputer(c)
+		}
+		if addedAny {
+			ms.saveConfig()
 		}
 		writeJSON(w, 200, map[string]interface{}{"discovered": found})
 	})
@@ -1615,9 +1691,20 @@ func main() {
 				c.Port = 12100
 			}
 			ms.mu.Lock()
+			if isNonLoopbackIP(c.Host) {
+				for existID, existInfo := range ms.agents {
+					if existInfo != nil && (existInfo.LocalIP == c.Host || existInfo.TailscaleIP == c.Host) {
+						c.ID = existID
+						if c.Name == "" {
+							c.Name = existInfo.Hostname
+						}
+						break
+					}
+				}
+			}
 			replaced := false
 			for i, existing := range ms.cfg.Computers {
-				if existing.ID == c.ID || (existing.Host == c.Host && existing.Port == c.Port) {
+				if existing.ID == c.ID || (existing.Host == c.Host && existing.Port == c.Port) || (isNonLoopbackIP(c.Host) && existing.Host == c.Host) {
 					ms.cfg.Computers[i] = c
 					replaced = true
 					break

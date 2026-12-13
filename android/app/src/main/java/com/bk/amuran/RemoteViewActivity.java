@@ -36,10 +36,12 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class RemoteViewActivity extends Activity implements AmuranMasterClient.Observer {
 
     public static final String EXTRA_AGENT_ID = "agent_id";
+    public static final String EXTRA_HOST_IP = "host_ip";
     private static final int REQ_SAVE_PNG = 2001;
 
     private MasterSessionManager mgr;
     private String agentId = "";
+    private String hostIp = "";
     private ImageView imageView;
     private TextView pausedOverlay;
     private TextView titleView;
@@ -68,6 +70,8 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
 
         agentId = getIntent().getStringExtra(EXTRA_AGENT_ID);
         if (agentId == null) agentId = "";
+        hostIp = getIntent().getStringExtra(EXTRA_HOST_IP);
+        if (hostIp == null) hostIp = "";
         mgr = MasterSessionManager.get(this);
 
         FrameLayout root = new FrameLayout(this);
@@ -242,13 +246,45 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
         matrixInitialized = true;
     }
 
-    private void renderCurrentFrame() {
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String nextId = intent != null ? intent.getStringExtra(EXTRA_AGENT_ID) : "";
+        String nextIp = intent != null ? intent.getStringExtra(EXTRA_HOST_IP) : "";
+        if (nextId == null) nextId = "";
+        if (nextIp == null) nextIp = "";
+        boolean same = nextId.equals(agentId)
+                || (AmuranMasterClient.isNonLoopbackIp(nextIp) && nextIp.equals(hostIp));
+        if (!same && !agentId.isEmpty()) {
+            mgr.getClient().requestRemoteView(agentId, false);
+        }
+        if (!nextId.isEmpty()) agentId = nextId;
+        if (!nextIp.isEmpty()) hostIp = nextIp;
+        matrixInitialized = false;
+        if (!agentId.isEmpty()) {
+            mgr.getClient().requestRemoteView(agentId, true);
+        }
+        renderCurrentFrame();
+    }
+
+    private AmuranMasterClient.AgentState resolveTargetAgent() {
         AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
+        if (st == null && AmuranMasterClient.isNonLoopbackIp(hostIp)) {
+            st = mgr.getClient().findAgentByIp(hostIp);
+            if (st != null) agentId = st.id;
+        }
+        return st;
+    }
+
+    private void renderCurrentFrame() {
+        AmuranMasterClient.AgentState st = resolveTargetAgent();
         if (st == null) {
             titleView.setText("Student Offline");
             metaView.setText(agentId);
             return;
         }
+        if (AmuranMasterClient.isNonLoopbackIp(st.localIp)) hostIp = st.localIp;
         titleView.setText((st.hostname.isEmpty() ? st.id : st.hostname) + " · " + st.username);
         metaView.setText(st.connectionMode.toUpperCase() + " · " + st.location + " · " + st.screenWidth + "x" + st.screenHeight);
         if (st.monitoringPaused) {
@@ -292,7 +328,7 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     }
 
     private void startSaveSnapshot() {
-        AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
+        AmuranMasterClient.AgentState st = resolveTargetAgent();
         if (st == null || st.latestJpeg == null || st.latestJpeg.length == 0) {
             Toast.makeText(this, "No live frame available yet", Toast.LENGTH_SHORT).show();
             return;

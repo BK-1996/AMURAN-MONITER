@@ -34,22 +34,46 @@ if (-not (Test-Path $ksPath)) {
     if ($LASTEXITCODE -ne 0) { throw 'keytool keystore generation failed' }
 }
 
-$gradlew = Join-Path $androidDir 'gradlew.bat'
-if (Test-Path $gradlew) {
-    & $gradlew -p $androidDir assembleRelease
-    exit $LASTEXITCODE
+$userGradle = Join-Path $env:USERPROFILE '.gradle'
+if (Test-Path (Join-Path $userGradle 'caches')) {
+    $env:GRADLE_USER_HOME = $userGradle
 }
 
+$outApk = Join-Path $androidDir 'app\build\outputs\apk\release\app-release.apk'
+$releaseDest = Join-Path (Split-Path -Parent $androidDir) 'releases\AMURAN-Monitor-Android-v3.1.apk'
+$verDest = Join-Path (Split-Path -Parent $androidDir) 'releases\versions\v3.1\AMURAN-Monitor-Android-v3.1.apk'
+
+$gradlew = Join-Path $androidDir 'gradlew.bat'
 $gradleCmd = Get-Command gradle -ErrorAction SilentlyContinue
-if ($gradleCmd) {
+$rc = 1
+if (Test-Path $gradlew) {
+    & $gradlew -p $androidDir assembleRelease
+    $rc = $LASTEXITCODE
+    if ($rc -ne 0) {
+        & $gradlew -p $androidDir assembleRelease --offline
+        $rc = $LASTEXITCODE
+    }
+} elseif ($gradleCmd) {
     Push-Location $androidDir
     try {
         & gradle assembleRelease
-        exit $LASTEXITCODE
+        $rc = $LASTEXITCODE
+        if ($rc -ne 0) {
+            & gradle assembleRelease --offline
+            $rc = $LASTEXITCODE
+        }
     } finally {
         Pop-Location
     }
+} else {
+    Write-Host 'No gradle found in PATH.' -ForegroundColor Red
+    exit 2
 }
 
-Write-Host 'No gradle found in PATH.' -ForegroundColor Red
-exit 2
+if ($rc -eq 0 -and (Test-Path $outApk)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $releaseDest), (Split-Path -Parent $verDest) | Out-Null
+    Copy-Item $outApk $releaseDest -Force
+    Copy-Item $outApk $verDest -Force
+    Write-Host "Copied release APK to $releaseDest ($((Get-Item $releaseDest).Length) bytes)"
+}
+exit $rc

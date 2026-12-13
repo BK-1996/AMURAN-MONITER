@@ -512,14 +512,16 @@ func HiddenCmd(name string, args ...string) *exec.Cmd {
 func LaunchHiddenDetached(exePath string, args ...string) error {
 	cmd := exec.Command(exePath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x08000000 | 0x00000008 | 0x00000200 | 0x01000000, // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+		HideWindow:    true,
+		CreationFlags: 0x08000000 | 0x00000200 | 0x01000000, // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
 	}
 	if err := cmd.Start(); err == nil {
 		return nil
 	}
 	cmd2 := exec.Command(exePath, args...)
 	cmd2.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x08000000 | 0x00000008 | 0x00000200, // Fallback if nested Job forbids breakaway
+		HideWindow:    true,
+		CreationFlags: 0x08000000 | 0x00000200, // Fallback if nested Job forbids breakaway
 	}
 	return cmd2.Start()
 }
@@ -579,10 +581,26 @@ func RemoveStartupRunKey(name string) error {
 	return nil
 }
 
-// EnableKeepAliveTask registers per-user Windows logon + 1-minute Task Scheduler recovery jobs (no UAC required).
+// EnableKeepAliveTask registers per-user Windows logon + 1-minute hidden Task Scheduler recovery jobs (works on battery, no UAC required).
 func EnableKeepAliveTask(taskName, exePath, args string) error {
+	script := `
+$act = New-ScheduledTaskAction -Execute $env:AMURAN_TASK_EXE -Argument $env:AMURAN_TASK_ARGS
+$trigLogon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$trigMin = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Hidden -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName $env:AMURAN_TASK_NAME -Action $act -Trigger @($trigLogon, $trigMin) -Settings $set -Force | Out-Null
+`
+	cmd := HiddenCmd("powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", script)
+	cmd.Env = append(os.Environ(),
+		"AMURAN_TASK_NAME="+taskName,
+		"AMURAN_TASK_EXE="+exePath,
+		"AMURAN_TASK_ARGS="+args,
+	)
+	if err := cmd.Run(); err == nil {
+		_ = HiddenCmd("schtasks", "/delete", "/tn", "AMURANStudentLogon", "/f").Run()
+		return nil
+	}
 	tr := fmt.Sprintf(`"%s" %s`, exePath, args)
-	_ = HiddenCmd("schtasks", "/create", "/tn", "AMURANStudentLogon", "/sc", "ONLOGON", "/tr", tr, "/f").Run()
 	return HiddenCmd("schtasks", "/create", "/tn", taskName, "/sc", "MINUTE", "/mo", "1", "/tr", tr, "/f").Run()
 }
 

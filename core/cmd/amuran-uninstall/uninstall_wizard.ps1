@@ -175,7 +175,7 @@ $btnAction.Add_Click({
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $uninstExe
-    $psi.Arguments = "-quiet"
+    $psi.Arguments = "-no-confirm"
     $psi.WorkingDirectory = [System.IO.Path]::GetTempPath()
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true

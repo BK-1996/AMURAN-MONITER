@@ -124,7 +124,7 @@ func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) erro
 	if json.Unmarshal(raw, &cfg) != nil {
 		return nil
 	}
-	if cfg.MasterStopped || (len(cfg.AuthorizedMasters) == 0 && cfg.AdminHashB64 == "") {
+	if cfg.MasterStopped || len(cfg.AuthorizedMasters) == 0 {
 		return nil
 	}
 	if cfg.AdminHashB64 != "" {
@@ -164,7 +164,8 @@ func launchUninstallGUI(selfExe, installDir, role string) error {
 }
 
 func main() {
-	quiet := flag.Bool("quiet", false, "Skip confirmation/GUI wizard (for headless automation)")
+	quiet := flag.Bool("quiet", false, "Skip confirmation/GUI wizard and password prompt (for headless automation)")
+	noConfirm := flag.Bool("no-confirm", false, "Skip GUI/console confirmation (launched from Uninstaller UI)")
 	password := flag.String("password", "", "Master Import/Admin Password to authorize Student uninstall")
 	agentURL := flag.String("agent-url", "http://127.0.0.1:12100", "Local AMURAN Student Agent URL")
 	cfgPath := flag.String("config", defaultAgentConfigPath(), "Path to agent-config.json")
@@ -177,7 +178,7 @@ func main() {
 	installDir := filepath.Dir(self)
 	role := readInstalledRole(installDir)
 
-	if !*quiet {
+	if !*quiet && !*noConfirm {
 		if err := launchUninstallGUI(self, installDir, role); err == nil {
 			return
 		}

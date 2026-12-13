@@ -265,8 +265,7 @@ func (a *agentRuntime) registerStartupIfConfigured() {
 		return
 	}
 	cmdLine := fmt.Sprintf(`"%s" --watchdog --no-prompt`, exe)
-	gCmdLine := fmt.Sprintf(`"%s" --guardian --no-prompt`, exe)
-	_ = win32.EnableStartupRunKey("AMURANAgentGuardian", gCmdLine)
+	_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
 	if err := win32.EnableStartupRunKey("AMURANAgent", cmdLine); err == nil {
 		_ = win32.EnableKeepAliveTask("AMURANStudentKeepAlive", exe, "--watchdog --no-prompt")
 		a.mu.Lock()
@@ -315,8 +314,9 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
 	}
 	a.mu.RLock()
 	existingHash := a.cfg.AdminHashB64
+	hasExistingMaster := len(a.authKeys) > 0 || len(a.cfg.AuthorizedMasters) > 0
 	a.mu.RUnlock()
-	if !doc.PasswordProtected && existingHash != "" && a.effectiveRole() != "both" {
+	if !doc.PasswordProtected && hasExistingMaster && existingHash != "" && a.effectiveRole() != "both" {
 		if password == "" || !crypto.VerifyPassword(password, existingHash) {
 			if password == "" {
 				return crypto.ErrPasswordRequired
@@ -377,10 +377,12 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
 	}
 	if doc.AdminHashB64 != "" {
 		a.cfg.AdminHashB64 = doc.AdminHashB64
-	} else if password != "" && a.cfg.AdminHashB64 == "" {
+	} else if password != "" && (a.cfg.AdminHashB64 == "" || !hasExistingMaster) {
 		if h, err := crypto.HashPassword(password); err == nil {
 			a.cfg.AdminHashB64 = h
 		}
+	} else if !hasExistingMaster && !doc.PasswordProtected {
+		a.cfg.AdminHashB64 = ""
 	}
 	a.cfg.MasterStopped = false
 	cfgCopy := a.cfg
@@ -1158,6 +1160,44 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		log.Printf("[audit] StopAgent commanded by %s (%s)", s.MasterID, s.Role)
 		a.gracefulMasterStop("remote Master stop command by " + s.KeyName)
 
+	case protocol.FeatureUnpairMaster:
+		log.Printf("[audit] UnpairMaster commanded by %s (%s fp=%s)", s.MasterID, s.Role, s.Fingerprint)
+		a.mu.Lock()
+		kept := make([]crypto.AuthorizedMaster, 0, len(a.cfg.AuthorizedMasters))
+		for _, am := range a.cfg.AuthorizedMasters {
+			if am.Fingerprint != s.Fingerprint {
+				kept = append(kept, am)
+			}
+		}
+		a.cfg.AuthorizedMasters = kept
+		if len(kept) == 0 {
+			a.cfg.KeyName = ""
+			a.cfg.Fingerprint = ""
+			a.cfg.RoomID = ""
+			a.cfg.RoomSecret = ""
+			a.cfg.AdminHashB64 = ""
+			a.cfg.StartupEnabled = false
+		}
+		for sid, sess := range a.sessions {
+			if sess.Fingerprint == s.Fingerprint {
+				delete(a.sessions, sid)
+			}
+		}
+		rc := a.relayConn
+		cfgCopy := a.cfg
+		a.mu.Unlock()
+		_ = saveConfig(cfgCopy)
+		a.reloadAuthorizedKeys()
+		if len(kept) == 0 {
+			_ = win32.RemoveStartupRunKey("AMURANAgent")
+			_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
+			_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
+			if rc != nil {
+				_ = rc.Close()
+			}
+		}
+		a.broadcastHeartbeatToSessions()
+
 	case protocol.FeatureSwitchNetworkMode:
 		mode, _ := cmd.Arguments["mode"].(string)
 		if mode != "lan_only" {
@@ -1585,9 +1625,26 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func initAgentFileLogging() {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	logDir := filepath.Join(home, ".amuran-monitor", "logs")
+	_ = os.MkdirAll(logDir, 0755)
+	logFile := filepath.Join(logDir, "agent.log")
+	if st, err := os.Stat(logFile); err == nil && st.Size() > 512*1024 {
+		_ = os.Truncate(logFile, 0)
+	}
+	if f, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+		log.SetOutput(io.MultiWriter(os.Stderr, f))
+	}
+}
+
 func main() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(64 << 20)
+	initAgentFileLogging()
 	importDoc := flag.String("import", "", "Import .amuranauth or .veyonauth onboarding document and auto-connect")
 	importPEM := flag.String("import-pem", "", "Import real Veyon public .pem key file")
 	coMasterPEM := flag.String("add-comaster", "", "Authorize an additional Co-Master public .pem key")
@@ -1633,7 +1690,7 @@ func main() {
 		if *keyName == "" {
 			log.Fatal("--key-name is required with --import-pem")
 		}
-		if rt.cfg.AdminHashB64 != "" {
+		if len(rt.authKeys) > 0 && rt.cfg.AdminHashB64 != "" {
 			pw := *password
 			if pw == "" && !*noPrompt {
 				pw = win32.PromptPassword("AMURAN Monitor — Password Required", "Enter Master Password to update installed PEM keys:")
@@ -1737,7 +1794,7 @@ func main() {
 				}
 			}
 		}
-		if !hasKeys && !*noPrompt && !*worker {
+		if !hasKeys && !*noPrompt && !*worker && !*background && !*watchdog && !*guardian {
 			if picked, err := win32.OpenFileDialog("AMURAN Monitor Student — Select Onboarding File (.amuranauth / .veyonauth)"); err == nil && picked != "" {
 				if b, err := os.ReadFile(picked); err == nil {
 					if err := importDocInteractive(rt, b, *password, true); err == nil {

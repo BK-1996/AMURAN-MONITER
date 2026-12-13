@@ -39,6 +39,7 @@ const (
 	FeatureStopAgent         = "c8e12a90-4a11-4f5c-b9e2-119988776601"
 	FeatureSwitchNetworkMode = "c8e12a90-4a11-4f5c-b9e2-119988776602"
 	FeatureApprovePermission = "c8e12a90-4a11-4f5c-b9e2-119988776603"
+	FeatureUnpairMaster      = "c8e12a90-4a11-4f5c-b9e2-119988776604"
 )
 
 type Envelope struct {

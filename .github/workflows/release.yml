@@ -33,9 +33,9 @@ jobs:
           Copy-Item "LICENSE" "$p\LICENSE.txt" -Force
 
           Set-Location core
-          go build -ldflags="-s -w" -o "..\$p\bin\amuran-relay.exe" .\cmd\amuran-relay
-          go build -ldflags="-s -w" -o "..\$p\bin\amuran-agent.exe" .\cmd\amuran-agent
-          go build -ldflags="-s -w" -o "..\$p\bin\amuran-master.exe" .\cmd\amuran-master
+          go build -ldflags="-s -w -H windowsgui" -o "..\$p\bin\amuran-relay.exe" .\cmd\amuran-relay
+          go build -ldflags="-s -w -H windowsgui" -o "..\$p\bin\amuran-agent.exe" .\cmd\amuran-agent
+          go build -ldflags="-s -w -H windowsgui" -o "..\$p\bin\amuran-master.exe" .\cmd\amuran-master
           go build -ldflags="-s -w" -o "..\$p\bin\amuran-cli.exe" .\cmd\amuran-cli
           go build -ldflags="-s -w -H windowsgui" -o "..\$p\AMURAN-Monitor.exe" .\cmd\amuran-launcher
           go build -ldflags="-s -w -H windowsgui" -o "..\$p\AMURAN-Configurator.exe" .\cmd\amuran-configurator
