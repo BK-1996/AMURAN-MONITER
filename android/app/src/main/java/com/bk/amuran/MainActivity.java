@@ -468,7 +468,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
                     id, rUrl, exportPwInput.getText().toString());
             Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
             it.addCategory(Intent.CATEGORY_OPENABLE);
-            it.setType("application/json");
+            it.setType("application/octet-stream");
             it.putExtra(Intent.EXTRA_TITLE, id.keyName + ".amuranauth");
             startActivityForResult(it, REQ_EXPORT_AUTH);
         } catch (Exception ex) {
