@@ -175,10 +175,10 @@ $rbMaster.Location = New-Object System.Drawing.Point(24, 146)
 $rbMaster.Size = New-Object System.Drawing.Size(470, 22)
 $p1.Controls.Add($rbMaster)
 $lblM = New-Object System.Windows.Forms.Label
-$lblM.Text = "Installs the clean Monitoring & Control Console plus separate AMURAN Configurator`nfor key generation, .veyonauth creation, Relay setup, and default settings."
+$lblM.Text = "Installs Monitoring & Control Console + separate AMURAN Configurator`nfor key generation, .veyonauth creation, Relay setup, and default settings."
 $lblM.UseMnemonic = $false
 $lblM.Font = $regFont; $lblM.ForeColor = [System.Drawing.Color]::DimGray
-$lblM.Location = New-Object System.Drawing.Point(44, 168); $lblM.Size = New-Object System.Drawing.Size(460, 34)
+$lblM.Location = New-Object System.Drawing.Point(44, 168); $lblM.Size = New-Object System.Drawing.Size(465, 36)
 $p1.Controls.Add($lblM)
 
 $rbBoth = New-Object System.Windows.Forms.RadioButton
