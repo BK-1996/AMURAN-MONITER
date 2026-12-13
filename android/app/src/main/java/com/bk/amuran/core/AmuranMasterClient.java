@@ -744,6 +744,7 @@ public final class AmuranMasterClient {
                         if (st.monitoringPaused) break;
                         Map<String, Object> frame = MiniJson.parseObject(new String(plain, StandardCharsets.UTF_8));
                         byte[] jpeg = Base64.getDecoder().decode(MiniJson.str(frame, "data_b64"));
+                        long frameTs = MiniJson.numLong(frame, "timestamp", 0L);
                         st.id = from;
                         st.latestJpeg = jpeg;
                         st.screenWidth = MiniJson.numInt(frame, "width", st.screenWidth);
@@ -751,6 +752,18 @@ public final class AmuranMasterClient {
                         st.lastFrameAt = System.currentTimeMillis();
                         st.online = true;
                         st.e2eeActive = true;
+                        if ("frame".equals(innerType) && conn != null && conn.isOpen()) {
+                            final String ackTarget = from;
+                            final long ackTs = frameTs;
+                            final SimpleWsClient ackConn = conn;
+                            ioExec.execute(() -> {
+                                try {
+                                    Map<String, Object> ackP = new LinkedHashMap<>();
+                                    ackP.put("ts", ackTs);
+                                    sendEnvelope(ackConn, "frame_ack", ackTarget, getEffectiveRoomId(), ackP);
+                                } catch (Exception ignored) {}
+                            });
+                        }
                         if (observer != null) observer.onAgentFrameUpdated(from);
                     }
                     break;

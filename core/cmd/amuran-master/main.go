@@ -414,6 +414,10 @@ func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
 					ms.mu.Lock()
 					ms.frames[fr.AgentID] = &fr
 					ms.mu.Unlock()
+					go func(c *ws.Conn, mID, toID, rID string, ts int64) {
+						ack, _ := protocol.MakeEnvelope("frame_ack", mID, toID, rID, map[string]int64{"ts": ts})
+						_ = c.WriteText(ack)
+					}(conn, ms.cfg.MasterID, env.From, env.Room, fr.Timestamp)
 				}
 				ms.broadcastUI(pkt.InnerType, fr)
 			}

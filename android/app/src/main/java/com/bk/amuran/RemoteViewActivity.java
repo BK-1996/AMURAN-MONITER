@@ -61,7 +61,8 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     private final ExecutorService decodeExec = Executors.newSingleThreadExecutor();
     private final AtomicReference<byte[]> pendingJpeg = new AtomicReference<>();
     private final AtomicBoolean decodeScheduled = new AtomicBoolean(false);
-    private Bitmap reusableBitmap;
+    private final Bitmap[] decodeRing = new Bitmap[2];
+    private int decodeRingIdx = 0;
     private int lastFrameW = 0;
     private int lastFrameH = 0;
 
@@ -82,6 +83,7 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
 
         imageView = new ImageView(this);
         imageView.setScaleType(ImageView.ScaleType.MATRIX);
+        imageView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         imageView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
                 resetFitMatrix();
@@ -206,7 +208,7 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     @Override
     protected void onResume() {
         super.onResume();
-        mgr.addListener(this);
+        mgr.addDirectFrameListener(this);
         if (!agentId.isEmpty()) {
             mgr.getClient().requestRemoteView(agentId, true);
             mgr.getClient().requestScreenshot(agentId);
@@ -215,7 +217,7 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
 
     @Override
     protected void onPause() {
-        mgr.removeListener(this);
+        mgr.removeDirectFrameListener(this);
         if (!agentId.isEmpty()) {
             mgr.getClient().requestRemoteView(agentId, false);
         }
@@ -280,6 +282,14 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
         return st;
     }
 
+    private void queueLatestFrameOnly(AmuranMasterClient.AgentState st) {
+        if (st == null || st.monitoringPaused || st.latestJpeg == null || st.latestJpeg.length == 0) return;
+        pendingJpeg.set(st.latestJpeg);
+        if (decodeScheduled.compareAndSet(false, true)) {
+            decodeExec.execute(this::decodeWorker);
+        }
+    }
+
     private void renderCurrentFrame() {
         AmuranMasterClient.AgentState st = resolveTargetAgent();
         if (st == null) {
@@ -297,12 +307,7 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
             return;
         }
         pausedOverlay.setVisibility(View.GONE);
-        if (st.latestJpeg != null && st.latestJpeg.length > 0) {
-            pendingJpeg.set(st.latestJpeg);
-            if (decodeScheduled.compareAndSet(false, true)) {
-                decodeExec.execute(this::decodeWorker);
-            }
-        }
+        queueLatestFrameOnly(st);
     }
 
     private void decodeWorker() {
@@ -310,22 +315,23 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
             while (true) {
                 byte[] bytes = pendingJpeg.getAndSet(null);
                 if (bytes == null) break;
+                int slot = decodeRingIdx & 1;
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inPreferredConfig = Bitmap.Config.RGB_565;
                 opts.inMutable = true;
-                if (reusableBitmap != null && !reusableBitmap.isRecycled()) {
-                    opts.inBitmap = reusableBitmap;
+                if (decodeRing[slot] != null && !decodeRing[slot].isRecycled()) {
+                    opts.inBitmap = decodeRing[slot];
                 }
                 Bitmap bmp;
                 try {
                     bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
                 } catch (IllegalArgumentException mismatch) {
-                    // Resolution changed via adaptive bitrate; allocate clean bitmap for new size
                     opts.inBitmap = null;
                     bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
                 }
                 if (bmp != null) {
-                    reusableBitmap = bmp;
+                    decodeRing[slot] = bmp;
+                    decodeRingIdx = slot ^ 1;
                     final Bitmap finalBmp = bmp;
                     runOnUiThread(() -> {
                         boolean dimsChanged = (finalBmp.getWidth() != lastFrameW || finalBmp.getHeight() != lastFrameH);
@@ -380,7 +386,11 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     }
 
     @Override public void onRelayStatusChanged(boolean connected, String detail) {}
-    @Override public void onAgentsChanged() { renderCurrentFrame(); }
-    @Override public void onAgentFrameUpdated(String id) { if (id.equals(agentId)) renderCurrentFrame(); }
+    @Override public void onAgentsChanged() { runOnUiThread(this::renderCurrentFrame); }
+    @Override public void onAgentFrameUpdated(String id) {
+        if (id.equals(agentId)) {
+            queueLatestFrameOnly(mgr.getClient().getAgent(id));
+        }
+    }
     @Override public void onError(String message) {}
 }

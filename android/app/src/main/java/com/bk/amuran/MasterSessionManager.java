@@ -33,6 +33,7 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
     private final SharedPreferences prefs;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<AmuranMasterClient.Observer> listeners = new CopyOnWriteArraySet<>();
+    private final Set<AmuranMasterClient.Observer> directFrameListeners = new CopyOnWriteArraySet<>();
     private final AmuranMasterClient client;
     private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
     private boolean sawInitialNetwork = false;
@@ -124,6 +125,14 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
 
     public void removeListener(AmuranMasterClient.Observer obs) {
         listeners.remove(obs);
+    }
+
+    public void addDirectFrameListener(AmuranMasterClient.Observer obs) {
+        if (obs != null) directFrameListeners.add(obs);
+    }
+
+    public void removeDirectFrameListener(AmuranMasterClient.Observer obs) {
+        directFrameListeners.remove(obs);
     }
 
     public String getLastError() {
@@ -270,14 +279,20 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
         }
         mainHandler.post(() -> {
             for (AmuranMasterClient.Observer obs : listeners) obs.onAgentsChanged();
+            for (AmuranMasterClient.Observer obs : directFrameListeners) obs.onAgentsChanged();
         });
     }
 
     @Override
     public void onAgentFrameUpdated(String agentId) {
-        mainHandler.post(() -> {
-            for (AmuranMasterClient.Observer obs : listeners) obs.onAgentFrameUpdated(agentId);
-        });
+        for (AmuranMasterClient.Observer obs : directFrameListeners) {
+            obs.onAgentFrameUpdated(agentId);
+        }
+        if (!listeners.isEmpty()) {
+            mainHandler.post(() -> {
+                for (AmuranMasterClient.Observer obs : listeners) obs.onAgentFrameUpdated(agentId);
+            });
+        }
     }
 
     @Override

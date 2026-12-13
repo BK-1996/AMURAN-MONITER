@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"amuran-monitor/pkg/crypto"
@@ -667,10 +668,29 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 	stop := make(chan struct{})
 	defer close(stop)
 
-	// Per-session E2EE screen streaming, dirty-frame skip, ping keepalive & heartbeat loop
+	isTailscalePeer := false
+	if ra := conn.RemoteAddr(); ra != nil {
+		host, _, err := net.SplitHostPort(ra.String())
+		if err != nil {
+			host = ra.String()
+		}
+		if ip := net.ParseIP(strings.TrimSpace(host)); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+				isTailscalePeer = true
+			}
+		}
+	}
+
+	var inFlight int32
+	var supportsAck int32
+	var lastSentMs int64
+	var lastAckLatencyMs int64
+	var ackBlockedSinceMs int64
+
+	// Per-session E2EE screen streaming, sliding-window backpressure, dirty-frame skip & heartbeat loop
 	go func() {
 		defer func() { _ = recover() }()
-		ticker := time.NewTicker(25 * time.Millisecond)
+		ticker := time.NewTicker(20 * time.Millisecond)
 		defer ticker.Stop()
 		lastFrame := time.Time{}
 		lastBeat := time.Time{}
@@ -685,7 +705,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 			case <-stop:
 				return
 			case now := <-ticker.C:
-				if now.Sub(lastPing) >= 5*time.Second {
+				if now.Sub(lastPing) >= 4*time.Second {
 					lastPing = now
 					if err := conn.WritePing(); err != nil {
 						return
@@ -717,29 +737,53 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 					continue // FAIL-CLOSED or paused in Both mode
 				}
 
+				nowMs := now.UnixMilli()
+				prevSentMs := atomic.LoadInt64(&lastSentMs)
+				if atomic.LoadInt32(&inFlight) > 0 && prevSentMs > 0 && (nowMs-prevSentMs) > 1500 {
+					atomic.StoreInt32(&inFlight, 0)
+					atomic.StoreInt64(&ackBlockedSinceMs, 0)
+				}
+
+				// Flow-control window: keep max 2 frames in flight so Tailscale/4G TCP never bufferbloats
+				if anyHighFPS && atomic.LoadInt32(&supportsAck) == 1 && atomic.LoadInt32(&inFlight) >= 2 {
+					blockedAt := atomic.LoadInt64(&ackBlockedSinceMs)
+					if blockedAt == 0 {
+						atomic.StoreInt64(&ackBlockedSinceMs, nowMs)
+					} else if (nowMs-blockedAt) > 120 && adaptiveLevel < 3 {
+						adaptiveLevel++
+						fastStreak = 0
+						atomic.StoreInt64(&ackBlockedSinceMs, nowMs)
+					}
+					continue
+				}
+				atomic.StoreInt64(&ackBlockedSinceMs, 0)
+
 				interval := 500 * time.Millisecond
-				quality := 52
+				quality := 48
 				maxW := 720
 				if anyHighFPS {
-					if mode == "lan" {
+					if mode == "lan" && !isTailscalePeer {
 						switch adaptiveLevel {
 						case 0:
 							interval, quality, maxW = 33*time.Millisecond, 62, 1280
 						case 1:
-							interval, quality, maxW = 45*time.Millisecond, 56, 1152
+							interval, quality, maxW = 40*time.Millisecond, 55, 1024
+						case 2:
+							interval, quality, maxW = 55*time.Millisecond, 48, 854
 						default:
-							interval, quality, maxW = 70*time.Millisecond, 50, 960
+							interval, quality, maxW = 80*time.Millisecond, 42, 720
 						}
 					} else {
+						// Tailscale (Direct/DERP) & WAN Relay smooth YouTube/TV pacing profile
 						switch adaptiveLevel {
 						case 0:
-							interval, quality, maxW = 45*time.Millisecond, 58, 1024
+							interval, quality, maxW = 33*time.Millisecond, 50, 960
 						case 1:
-							interval, quality, maxW = 65*time.Millisecond, 52, 960
+							interval, quality, maxW = 42*time.Millisecond, 44, 854
 						case 2:
-							interval, quality, maxW = 100*time.Millisecond, 46, 800
+							interval, quality, maxW = 58*time.Millisecond, 38, 720
 						default:
-							interval, quality, maxW = 160*time.Millisecond, 42, 720
+							interval, quality, maxW = 90*time.Millisecond, 34, 640
 						}
 					}
 				}
@@ -756,21 +800,27 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 							Height:    h,
 							Format:    "jpeg",
 							DataB64:   base64.StdEncoding.EncodeToString(jpegBytes),
-							Timestamp: now.UnixMilli(),
+							Timestamp: nowMs,
 						})
+						atomic.StoreInt64(&lastSentMs, nowMs)
+						if atomic.LoadInt32(&supportsAck) == 1 {
+							atomic.AddInt32(&inFlight, 1)
+						}
 						sendT0 := time.Now()
 						for _, s := range targets {
 							a.sendEncrypted(s, "frame", frameJSON)
 						}
 						sendDur := time.Since(sendT0)
-						if sendDur > 150*time.Millisecond || len(jpegBytes) > 190*1024 {
+						ackRtt := atomic.LoadInt64(&lastAckLatencyMs)
+						congested := sendDur > 110*time.Millisecond || (isTailscalePeer && ackRtt > 170) || (!isTailscalePeer && mode != "lan" && ackRtt > 220) || len(jpegBytes) > 160*1024
+						if congested {
 							fastStreak = 0
 							if adaptiveLevel < 3 {
 								adaptiveLevel++
 							}
-						} else if sendDur < 55*time.Millisecond && len(jpegBytes) < 110*1024 {
+						} else if sendDur < 45*time.Millisecond && ackRtt < 80 && len(jpegBytes) < 75*1024 {
 							fastStreak++
-							if fastStreak >= 6 && adaptiveLevel > 0 {
+							if fastStreak >= 8 && adaptiveLevel > 0 {
 								adaptiveLevel--
 								fastStreak = 0
 							}
@@ -795,6 +845,24 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 		}
 
 		switch env.Type {
+		case "frame_ack":
+			atomic.StoreInt32(&supportsAck, 1)
+			for {
+				cur := atomic.LoadInt32(&inFlight)
+				if cur <= 0 || atomic.CompareAndSwapInt32(&inFlight, cur, cur-1) {
+					break
+				}
+			}
+			var ackP struct {
+				TS int64 `json:"ts"`
+			}
+			if len(env.Payload) > 0 && json.Unmarshal(env.Payload, &ackP) == nil && ackP.TS > 0 {
+				rtt := time.Now().UnixMilli() - ackP.TS
+				if rtt >= 0 && rtt < 5000 {
+					atomic.StoreInt64(&lastAckLatencyMs, rtt)
+				}
+			}
+
 		case "announce_request":
 			announce()
 

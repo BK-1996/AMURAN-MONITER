@@ -159,6 +159,13 @@ func DialTimeout(rawURL string, timeout time.Duration) (*Conn, error) {
 	}, nil
 }
 
+func (c *Conn) RemoteAddr() net.Addr {
+	if c == nil || c.netConn == nil {
+		return nil
+	}
+	return c.netConn.RemoteAddr()
+}
+
 func (c *Conn) SetReadDeadline(t time.Time) error {
 	if !t.IsZero() {
 		d := time.Until(t)
