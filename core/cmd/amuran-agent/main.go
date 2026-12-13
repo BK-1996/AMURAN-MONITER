@@ -416,20 +416,27 @@ func (a *agentRuntime) roomID() string {
 	return a.cfg.Fingerprint
 }
 
-func (a *agentRuntime) effectiveRole() string {
-	a.mu.RLock()
-	r := a.cfg.InstallRole
-	a.mu.RUnlock()
-	if r == "both" {
+func effectiveRoleLocked(installRole string) string {
+	if installRole == "both" {
+		return "both"
+	}
+	if readInstalledRoleFromDisk() == "both" {
 		return "both"
 	}
 	return "student"
 }
 
+func (a *agentRuntime) effectiveRole() string {
+	a.mu.RLock()
+	r := a.cfg.InstallRole
+	a.mu.RUnlock()
+	return effectiveRoleLocked(r)
+}
+
 func (a *agentRuntime) isPrivacyPaused() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.cfg.InstallRole != "both" {
+	if effectiveRoleLocked(a.cfg.InstallRole) != "both" {
 		return false
 	}
 	return a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor
@@ -441,7 +448,7 @@ func (a *agentRuntime) controlsBlocked() bool {
 	if a.cfg.ReadOnly {
 		return true
 	}
-	if a.cfg.InstallRole == "both" && (!a.cfg.AllowRemoteControl || a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor) {
+	if effectiveRoleLocked(a.cfg.InstallRole) == "both" && (!a.cfg.AllowRemoteControl || a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor) {
 		return true
 	}
 	return false
@@ -485,25 +492,26 @@ func (a *agentRuntime) info(mode string) protocol.AgentInfo {
 			Fingerprint: s.Fingerprint,
 		})
 	}
+	effRole := effectiveRoleLocked(a.cfg.InstallRole)
 	return protocol.AgentInfo{
-		ID:              a.cfg.AgentID,
-		Hostname:        host,
-		Username:        uname,
-		OS:              runtime.GOOS,
-		Arch:            runtime.GOARCH,
-		LocalIP:         localIP,
-		TailscaleIP:     tsIP,
-		MAC:             mac,
-		KeyName:         a.cfg.KeyName,
-		KeyFingerprint:  a.cfg.Fingerprint,
+		ID:                 a.cfg.AgentID,
+		Hostname:           host,
+		Username:           uname,
+		OS:                 runtime.GOOS,
+		Arch:               runtime.GOARCH,
+		LocalIP:            localIP,
+		TailscaleIP:        tsIP,
+		MAC:                mac,
+		KeyName:            a.cfg.KeyName,
+		KeyFingerprint:     a.cfg.Fingerprint,
 		Location:           a.cfg.Location,
 		ConnectionMode:     mode,
 		NetworkMode:        a.cfg.NetworkMode,
 		StartupEnabled:     a.cfg.StartupEnabled,
-		InstallRole:        a.cfg.InstallRole,
-		MonitoringPaused:   a.cfg.InstallRole == "both" && (a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor),
-		ContinuousMonitor:  a.cfg.InstallRole != "both" || a.cfg.ContinuousMonitor,
-		AllowRemoteControl: (a.cfg.InstallRole != "both" && !a.cfg.ReadOnly) || (a.cfg.InstallRole == "both" && a.cfg.AllowRemoteControl && !a.cfg.ReadOnly),
+		InstallRole:        effRole,
+		MonitoringPaused:   effRole == "both" && (a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor),
+		ContinuousMonitor:  effRole != "both" || a.cfg.ContinuousMonitor,
+		AllowRemoteControl: (effRole != "both" && !a.cfg.ReadOnly) || (effRole == "both" && a.cfg.AllowRemoteControl && !a.cfg.ReadOnly),
 		ScreenWidth:        w,
 		ScreenHeight:    h,
 		Locked:          a.locked,
@@ -588,7 +596,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 	// Per-session E2EE screen streaming, dirty-frame skip, ping keepalive & heartbeat loop
 	go func() {
 		defer func() { _ = recover() }()
-		ticker := time.NewTicker(100 * time.Millisecond)
+		ticker := time.NewTicker(35 * time.Millisecond)
 		defer ticker.Stop()
 		lastFrame := time.Time{}
 		lastBeat := time.Time{}
@@ -630,32 +638,33 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				a.mu.RUnlock()
 
 				if len(targets) == 0 || a.isPrivacyPaused() {
+					lastHash = 0
 					continue // FAIL-CLOSED or paused in Both mode
 				}
 
-				interval := 2000 * time.Millisecond
-				quality := 62
-				maxW := 1280
+				interval := 700 * time.Millisecond
+				quality := 58
+				maxW := 960
 				if anyHighFPS {
 					if mode == "lan" {
 						switch adaptiveLevel {
 						case 0:
-							interval, quality, maxW = 110*time.Millisecond, 78, 1920
+							interval, quality, maxW = 60*time.Millisecond, 74, 1440
 						case 1:
-							interval, quality, maxW = 180*time.Millisecond, 68, 1440
+							interval, quality, maxW = 100*time.Millisecond, 64, 1280
 						default:
-							interval, quality, maxW = 280*time.Millisecond, 58, 1280
+							interval, quality, maxW = 160*time.Millisecond, 56, 1024
 						}
 					} else {
 						switch adaptiveLevel {
 						case 0:
-							interval, quality, maxW = 180*time.Millisecond, 68, 1440
+							interval, quality, maxW = 85*time.Millisecond, 68, 1280
 						case 1:
-							interval, quality, maxW = 260*time.Millisecond, 62, 1280
+							interval, quality, maxW = 130*time.Millisecond, 60, 1152
 						case 2:
-							interval, quality, maxW = 360*time.Millisecond, 56, 1152
+							interval, quality, maxW = 200*time.Millisecond, 54, 960
 						default:
-							interval, quality, maxW = 500*time.Millisecond, 50, 960
+							interval, quality, maxW = 320*time.Millisecond, 46, 800
 						}
 					}
 				}
@@ -679,11 +688,11 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 							a.sendEncrypted(s, "frame", frameJSON)
 						}
 						sendDur := time.Since(sendT0)
-						if sendDur > 160*time.Millisecond || len(jpegBytes) > 150*1024 {
+						if sendDur > 110*time.Millisecond || len(jpegBytes) > 110*1024 {
 							if adaptiveLevel < 3 {
 								adaptiveLevel++
 							}
-						} else if sendDur < 65*time.Millisecond && len(jpegBytes) < 95*1024 {
+						} else if sendDur < 45*time.Millisecond && len(jpegBytes) < 65*1024 {
 							if adaptiveLevel > 0 {
 								adaptiveLevel--
 							}

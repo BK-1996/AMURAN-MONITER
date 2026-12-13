@@ -265,6 +265,8 @@ namespace AmuranDesktop
         private readonly Border _tsBadge;
         private readonly TextBlock _tsBadgeText;
         private readonly Button _bothModeBtn;
+        private readonly Button _bothQuickPauseBtn;
+        private bool _selfSharingPaused;
         private readonly Button _demoBtn;
         private readonly TextBox _searchBox;
         private readonly StackPanel _locationPills;
@@ -301,6 +303,9 @@ namespace AmuranDesktop
             var rightTabs = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             _bothModeBtn = NativeUI.MakeButton(Icons.Users, "Student Self-Mode", "normal", (s, e) => OpenBothPrivacyModal(), "Control Parent Master consent on this Dual-Role PC");
             _bothModeBtn.Visibility = Visibility.Collapsed;
+            _bothQuickPauseBtn = NativeUI.MakeButton(Icons.Pause, "Pause Sharing", "normal", async (s, e) => await ToggleQuickBothPauseAsync(), "1-click Pause / Resume screen sharing to Parent Master");
+            _bothQuickPauseBtn.Visibility = Visibility.Collapsed;
+            rightTabs.Children.Add(_bothQuickPauseBtn);
             rightTabs.Children.Add(_bothModeBtn);
             rightTabs.Children.Add(NativeUI.MakeButton(Icons.Gear, "AMURAN Configurator", "normal", (s, e) => OpenConfiguratorApp(), "Open AMURAN Configurator (Keys, Onboarding, Relay, Defaults)"));
             rightTabs.Children.Add(NativeUI.MakeButton(Icons.Info, "About", "normal", (s, e) => ShowAboutModal()));
@@ -640,6 +645,8 @@ namespace AmuranDesktop
                 _keyBadgeText.Text = string.IsNullOrEmpty(ak) ? "Key: None" : ("Key: " + ak);
 
                 _bothModeBtn.Visibility = (_installRole == "both") ? Visibility.Visible : Visibility.Collapsed;
+                _bothQuickPauseBtn.Visibility = (_installRole == "both") ? Visibility.Visible : Visibility.Collapsed;
+                if (_installRole == "both") await RefreshBothQuickStateAsync();
 
                 string ts = ApiClient.Str(d, "tailscale_ip");
                 if (!string.IsNullOrEmpty(ts))
@@ -649,6 +656,42 @@ namespace AmuranDesktop
                 }
             }
             catch { }
+        }
+
+        private async Task RefreshBothQuickStateAsync()
+        {
+            try
+            {
+                var st = await _api.GetJson("/api/both-privacy");
+                if (ApiClient.Bool(st, "agent_online", false))
+                {
+                    _selfSharingPaused = ApiClient.Bool(st, "monitoring_paused", false) || !ApiClient.Bool(st, "continuous_monitor", true);
+                    NativeUI.SetButtonContent(_bothQuickPauseBtn, _selfSharingPaused ? Icons.Play : Icons.Pause,
+                        _selfSharingPaused ? "Resume Sharing" : "Pause Sharing",
+                        _selfSharingPaused ? Theme.WarnText : Theme.Text);
+                }
+            }
+            catch { }
+        }
+
+        private async Task ToggleQuickBothPauseAsync()
+        {
+            bool nextPause = !_selfSharingPaused;
+            var r = await _api.PostJson("/api/both-privacy", new Dictionary<string, object>
+            {
+                { "monitoring_paused", nextPause },
+                { "continuous_monitor", !nextPause }
+            });
+            if (ApiClient.Bool(r, "ok", false))
+            {
+                _selfSharingPaused = nextPause;
+                ShowToast(nextPause ? "Screen sharing to Parent Master PAUSED" : "Screen sharing to Parent Master RESUMED");
+                await RefreshBothQuickStateAsync();
+            }
+            else
+            {
+                ShowToast(ApiClient.Str(r, "error", "Local Student Agent offline"));
+            }
         }
 
         private async Task RefreshComputersInitialAsync()
@@ -777,7 +820,11 @@ namespace AmuranDesktop
                     if (!string.IsNullOrEmpty(id))
                     {
                         _agents[id] = payload;
-                        if (ApiClient.Bool(payload, "monitoring_paused", false)) _frames.Remove(id);
+                        if (ApiClient.Bool(payload, "monitoring_paused", false))
+                        {
+                            _frames.Remove(id);
+                            if (_remoteWin != null && _remoteWin.AgentId == id) _remoteWin.SetFrame(null);
+                        }
                         RenderGrid();
                     }
                 }

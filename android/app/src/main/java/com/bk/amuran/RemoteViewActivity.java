@@ -2,6 +2,8 @@ package com.bk.amuran;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
@@ -12,6 +14,8 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -19,10 +23,15 @@ import android.widget.TextView;
 import android.widget.Toast;
 import com.bk.amuran.core.AmuranMasterClient;
 import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Full-Screen Student Monitor View (Strictly View-Only: pinch/zoom/pan + snapshot save only).
- * Zero remote mouse, keyboard, power, lock, or command controls exist on Android.
+ * Full-Screen Student Monitor View (Strictly View-Only: pinch/zoom/pan + Landscape toggle + snapshot save).
+ * Keeps screen awake (FLAG_KEEP_SCREEN_ON) and decodes JPEG frames off the UI thread with frame coalescing
+ * so live streams stay smooth without stutter or dimming.
  */
 public final class RemoteViewActivity extends Activity implements AmuranMasterClient.Observer {
 
@@ -32,8 +41,11 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     private MasterSessionManager mgr;
     private String agentId = "";
     private ImageView imageView;
+    private TextView pausedOverlay;
     private TextView titleView;
     private TextView metaView;
+    private Button rotateBtn;
+    private boolean isLandscape = false;
     private byte[] pendingSaveBytes;
 
     private final Matrix viewMatrix = new Matrix();
@@ -44,19 +56,41 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     private ScaleGestureDetector scaleDetector;
     private GestureDetector gestureDetector;
 
+    private final ExecutorService decodeExec = Executors.newSingleThreadExecutor();
+    private final AtomicReference<byte[]> pendingJpeg = new AtomicReference<>();
+    private final AtomicBoolean decodeScheduled = new AtomicBoolean(false);
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Prevent Android from dimming ("light dark screen") while monitoring
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
         agentId = getIntent().getStringExtra(EXTRA_AGENT_ID);
         if (agentId == null) agentId = "";
         mgr = MasterSessionManager.get(this);
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF000000);
+        root.setBackgroundColor(0xFF030605);
 
         imageView = new ImageView(this);
         imageView.setScaleType(ImageView.ScaleType.MATRIX);
+        imageView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                resetFitMatrix();
+            }
+        });
         root.addView(imageView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        pausedOverlay = new TextView(this);
+        pausedOverlay.setText("Screen Sharing Paused by Student (Both Mode)");
+        pausedOverlay.setTextColor(AmuranUiKit.WARN);
+        pausedOverlay.setTextSize(15);
+        pausedOverlay.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        pausedOverlay.setGravity(Gravity.CENTER);
+        pausedOverlay.setVisibility(View.GONE);
+        root.addView(pausedOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         scaleDetector = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -101,43 +135,65 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
         LinearLayout topHud = new LinearLayout(this);
         topHud.setOrientation(LinearLayout.HORIZONTAL);
         topHud.setGravity(Gravity.CENTER_VERTICAL);
-        topHud.setBackgroundColor(0xCC050807);
-        topHud.setPadding(AmuranUiKit.dp(this, 12), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 12), AmuranUiKit.dp(this, 10));
+        topHud.setBackgroundColor(0xD9050A08);
+        topHud.setPadding(AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 8), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 8));
 
         LinearLayout infoCol = new LinearLayout(this);
         infoCol.setOrientation(LinearLayout.VERTICAL);
         titleView = new TextView(this);
         titleView.setTextColor(AmuranUiKit.TEXT);
-        titleView.setTextSize(14);
+        titleView.setTextSize(13.5f);
         titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         metaView = new TextView(this);
         metaView.setTextColor(AmuranUiKit.MUTED);
-        metaView.setTextSize(11);
+        metaView.setTextSize(10.5f);
         infoCol.addView(titleView);
         infoCol.addView(metaView);
-        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        topHud.addView(infoCol, infoLp);
+        topHud.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView viewOnlyPill = AmuranUiKit.makeBadge(this, "VIEW ONLY · CONTROL DISABLED", "ok");
+        TextView viewOnlyPill = AmuranUiKit.makeBadge(this, "VIEW ONLY", "ok");
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pillLp.rightMargin = AmuranUiKit.dp(this, 8);
+        pillLp.rightMargin = AmuranUiKit.dp(this, 6);
         topHud.addView(viewOnlyPill, pillLp);
 
-        View saveBtn = AmuranUiKit.makeButton(this, "Snapshot", false, v -> startSaveSnapshot());
+        rotateBtn = AmuranUiKit.makeButton(this, "Landscape", false, v -> toggleOrientation());
+        LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rotLp.rightMargin = AmuranUiKit.dp(this, 6);
+        topHud.addView(rotateBtn, rotLp);
+
+        View saveBtn = AmuranUiKit.makeButton(this, "Snap", false, v -> startSaveSnapshot());
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         btnLp.rightMargin = AmuranUiKit.dp(this, 6);
         topHud.addView(saveBtn, btnLp);
 
-        View closeBtn = AmuranUiKit.makeButton(this, "Close", false, v -> finish());
-        topHud.addView(closeBtn);
+        topHud.addView(AmuranUiKit.makeButton(this, "Close", false, v -> finish()));
 
         root.addView(topHud, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
         setContentView(root);
+        isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        rotateBtn.setText(isLandscape ? "Portrait" : "Landscape");
         renderCurrentFrame();
+    }
+
+    private void toggleOrientation() {
+        isLandscape = !isLandscape;
+        setRequestedOrientation(isLandscape
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        rotateBtn.setText(isLandscape ? "Portrait" : "Landscape");
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        isLandscape = (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE);
+        if (rotateBtn != null) rotateBtn.setText(isLandscape ? "Portrait" : "Landscape");
+        imageView.post(this::resetFitMatrix);
     }
 
     @Override
@@ -157,6 +213,12 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
             mgr.getClient().requestRemoteView(agentId, false);
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        decodeExec.shutdownNow();
+        super.onDestroy();
     }
 
     private void resetFitMatrix() {
@@ -189,15 +251,42 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
         }
         titleView.setText((st.hostname.isEmpty() ? st.id : st.hostname) + " · " + st.username);
         metaView.setText(st.connectionMode.toUpperCase() + " · " + st.location + " · " + st.screenWidth + "x" + st.screenHeight);
+        if (st.monitoringPaused) {
+            imageView.setImageDrawable(null);
+            pausedOverlay.setVisibility(View.VISIBLE);
+            matrixInitialized = false;
+            return;
+        }
+        pausedOverlay.setVisibility(View.GONE);
         if (st.latestJpeg != null && st.latestJpeg.length > 0) {
-            Bitmap bmp = BitmapFactory.decodeByteArray(st.latestJpeg, 0, st.latestJpeg.length);
-            if (bmp != null) {
-                imageView.setImageBitmap(bmp);
-                if (!matrixInitialized) {
-                    imageView.post(this::resetFitMatrix);
-                } else {
-                    imageView.setImageMatrix(viewMatrix);
+            pendingJpeg.set(st.latestJpeg);
+            if (decodeScheduled.compareAndSet(false, true)) {
+                decodeExec.execute(this::decodeWorker);
+            }
+        }
+    }
+
+    private void decodeWorker() {
+        try {
+            while (true) {
+                byte[] bytes = pendingJpeg.getAndSet(null);
+                if (bytes == null) break;
+                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bmp != null) {
+                    runOnUiThread(() -> {
+                        imageView.setImageBitmap(bmp);
+                        if (!matrixInitialized) {
+                            imageView.post(this::resetFitMatrix);
+                        } else {
+                            imageView.setImageMatrix(viewMatrix);
+                        }
+                    });
                 }
+            }
+        } finally {
+            decodeScheduled.set(false);
+            if (pendingJpeg.get() != null && decodeScheduled.compareAndSet(false, true)) {
+                decodeExec.execute(this::decodeWorker);
             }
         }
     }

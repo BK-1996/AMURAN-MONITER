@@ -252,13 +252,83 @@ namespace AmuranDesktop
 
         private static ComboBox MakeCombo(params KeyValuePair<string, string>[] items)
         {
-            var cb = new ComboBox { MinWidth = 210, Padding = new Thickness(8, 6, 8, 6), FontSize = 12.5 };
-            cb.Background = Theme.InputBg;
-            cb.Foreground = Theme.Text;
-            cb.BorderBrush = Theme.Border;
+            var cb = new ComboBox { MinWidth = 210, FontSize = 12.5, Background = Theme.Panel2, Foreground = Theme.Text, BorderBrush = Theme.Border };
+            const string comboTplXaml = @"
+<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                 xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+                 TargetType='ComboBox'>
+  <Grid>
+    <ToggleButton x:Name='ToggleButton'
+                  Focusable='False'
+                  IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'
+                  ClickMode='Press'
+                  Background='#101915'
+                  BorderBrush='#1B2B23'
+                  BorderThickness='1'>
+      <ToggleButton.Template>
+        <ControlTemplate TargetType='ToggleButton'>
+          <Border x:Name='Bd' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='6' Padding='10,6,8,6'>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width='*'/>
+                <ColumnDefinition Width='20'/>
+              </Grid.ColumnDefinitions>
+              <ContentPresenter Grid.Column='0' HorizontalAlignment='Left' VerticalAlignment='Center'
+                                Content='{Binding SelectionBoxItem, RelativeSource={RelativeSource AncestorType=ComboBox}}'
+                                ContentTemplate='{Binding SelectionBoxItemTemplate, RelativeSource={RelativeSource AncestorType=ComboBox}}'
+                                TextElement.Foreground='#ECFDF5'/>
+              <Path Grid.Column='1' HorizontalAlignment='Center' VerticalAlignment='Center' Fill='#7F9F8E' Data='M 0 0 L 4 4 L 8 0 Z'/>
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property='IsMouseOver' Value='True'>
+              <Setter TargetName='Bd' Property='BorderBrush' Value='#10B981'/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </ToggleButton.Template>
+    </ToggleButton>
+    <Popup x:Name='Popup' Placement='Bottom' IsOpen='{TemplateBinding IsDropDownOpen}' AllowsTransparency='True' Focusable='False' PopupAnimation='Slide'>
+      <Grid x:Name='DropDown' SnapsToDevicePixels='True' MinWidth='{TemplateBinding ActualWidth}' MaxHeight='{TemplateBinding MaxDropDownHeight}'>
+        <Border x:Name='DropDownBorder' Background='#0B110E' BorderThickness='1' BorderBrush='#1B2B23' CornerRadius='6' Margin='0,2,0,0'/>
+        <ScrollViewer Margin='3,4,3,4' SnapsToDevicePixels='True'>
+          <StackPanel IsItemsHost='True' KeyboardNavigation.DirectionalNavigation='Contained'/>
+        </ScrollViewer>
+      </Grid>
+    </Popup>
+  </Grid>
+</ControlTemplate>";
+            const string itemStyleXaml = @"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+       TargetType='ComboBoxItem'>
+  <Setter Property='Foreground' Value='#ECFDF5'/>
+  <Setter Property='Background' Value='Transparent'/>
+  <Setter Property='Padding' Value='10,6'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='ComboBoxItem'>
+        <Border x:Name='Bd' Background='{TemplateBinding Background}' CornerRadius='4' Padding='{TemplateBinding Padding}'>
+          <ContentPresenter TextElement.Foreground='{TemplateBinding Foreground}'/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property='IsHighlighted' Value='True'>
+            <Setter TargetName='Bd' Property='Background' Value='#162B20'/>
+          </Trigger>
+          <Trigger Property='IsSelected' Value='True'>
+            <Setter TargetName='Bd' Property='Background' Value='#162B20'/>
+            <Setter Property='Foreground' Value='#10B981'/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>";
+            cb.Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(comboTplXaml);
+            cb.ItemContainerStyle = (Style)System.Windows.Markup.XamlReader.Parse(itemStyleXaml);
             foreach (var it in items)
             {
-                cb.Items.Add(new ComboBoxItem { Content = it.Value, Tag = it.Key, Background = Theme.Panel2, Foreground = Theme.Text });
+                cb.Items.Add(new ComboBoxItem { Content = it.Value, Tag = it.Key });
             }
             if (cb.Items.Count > 0) cb.SelectedIndex = 0;
             return cb;

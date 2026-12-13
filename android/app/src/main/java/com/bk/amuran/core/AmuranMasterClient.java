@@ -56,6 +56,7 @@ public final class AmuranMasterClient {
         public String keyName = "";
         public boolean online = false;
         public boolean e2eeActive = false;
+        public boolean monitoringPaused = false;
         public String role = "";
         public int screenWidth = 0;
         public int screenHeight = 0;
@@ -425,6 +426,10 @@ public final class AmuranMasterClient {
                     st.keyName = MiniJson.str(payload, "key_name");
                     st.online = MiniJson.bool(payload, "online", true);
                     st.e2eeActive = MiniJson.bool(payload, "e2ee_active", false);
+                    st.monitoringPaused = MiniJson.bool(payload, "monitoring_paused", false);
+                    if (st.monitoringPaused) {
+                        st.latestJpeg = null;
+                    }
                     st.screenWidth = MiniJson.numInt(payload, "screen_width", st.screenWidth);
                     st.screenHeight = MiniJson.numInt(payload, "screen_height", st.screenHeight);
                     if ("lan".equals(mode)) lanConns.put(aid, conn);
@@ -512,9 +517,10 @@ public final class AmuranMasterClient {
                     String ctB64 = MiniJson.str(payload, "ciphertext_b64");
                     byte[] plain = AmuranCrypto.openMessage(sess.aesKey, AmuranCrypto.DIR_AGENT_TO_MASTER, seq, ctB64);
                     if ("frame".equals(innerType) || "screenshot".equals(innerType)) {
+                        AgentState st = agents.computeIfAbsent(from, k -> new AgentState());
+                        if (st.monitoringPaused) break;
                         Map<String, Object> frame = MiniJson.parseObject(new String(plain, StandardCharsets.UTF_8));
                         byte[] jpeg = Base64.getDecoder().decode(MiniJson.str(frame, "data_b64"));
-                        AgentState st = agents.computeIfAbsent(from, k -> new AgentState());
                         st.id = from;
                         st.latestJpeg = jpeg;
                         st.screenWidth = MiniJson.numInt(frame, "width", st.screenWidth);
