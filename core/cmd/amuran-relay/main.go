@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"log"
@@ -26,8 +28,10 @@ type hub struct {
 }
 
 type roomState struct {
-	agents  map[string]*clientConn
-	masters map[string]*clientConn
+	agents    map[string]*clientConn
+	masters   map[string]*clientConn
+	hasAdmit  bool
+	admitHash [32]byte
 }
 
 func newHub() *hub {
@@ -46,10 +50,39 @@ func (h *hub) getRoom(room string) *roomState {
 	return rs
 }
 
-func (h *hub) add(c *clientConn) {
+func (h *hub) admitAllowed(room, admitTag string) bool {
+	h.mu.RLock()
+	rs, ok := h.rooms[room]
+	h.mu.RUnlock()
+	if !ok || !rs.hasAdmit {
+		return true
+	}
+	if admitTag == "" {
+		return false
+	}
+	tagHash := sha256.Sum256([]byte(admitTag))
+	return subtle.ConstantTimeCompare(tagHash[:], rs.admitHash[:]) == 1
+}
+
+func (h *hub) add(c *clientConn, admitTag string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	rs := h.getRoom(c.room)
+	if admitTag != "" {
+		tagHash := sha256.Sum256([]byte(admitTag))
+		if rs.hasAdmit {
+			if subtle.ConstantTimeCompare(tagHash[:], rs.admitHash[:]) != 1 {
+				return false
+			}
+		} else {
+			rs.hasAdmit = true
+			rs.admitHash = tagHash
+		}
+	} else if rs.hasAdmit {
+		// Room is cryptographically bound to a session secret; reject anonymous connections
+		return false
+	}
+
 	if c.role == "agent" {
 		if old, ok := rs.agents[c.id]; ok {
 			_ = old.conn.Close()
@@ -61,6 +94,7 @@ func (h *hub) add(c *clientConn) {
 		}
 		rs.masters[c.id] = c
 	}
+	return true
 }
 
 func (h *hub) remove(c *clientConn) {
@@ -82,6 +116,9 @@ func (h *hub) remove(c *clientConn) {
 		if cur, ok := rs.masters[c.id]; ok && cur == c {
 			delete(rs.masters, c.id)
 		}
+	}
+	if len(rs.agents) == 0 && len(rs.masters) == 0 {
+		delete(h.rooms, c.room)
 	}
 }
 
@@ -162,9 +199,15 @@ func main() {
 				return
 			}
 			room := r.URL.Query().Get("room")
+			admit := r.URL.Query().Get("admit")
 			id := r.URL.Query().Get("id")
 			if room == "" {
 				room = "default"
+			}
+			if !h.admitAllowed(room, admit) {
+				log.Printf("[relay] rejected HTTP upgrade before handshake: room=%s", room)
+				http.Error(w, "forbidden: room session secret mismatch", http.StatusForbidden)
+				return
 			}
 			if id == "" {
 				id = role + "-" + time.Now().Format("150405.000")
@@ -175,8 +218,12 @@ func main() {
 				return
 			}
 			c := &clientConn{id: id, role: role, room: room, conn: conn}
-			h.add(c)
-			log.Printf("[relay] %s connected: id=%s room=%s", role, id, room)
+			if !h.add(c, admit) {
+				_ = conn.Close()
+				log.Printf("[relay] admission denied for id=%s room=%s (invalid room secret)", id, room)
+				return
+			}
+			log.Printf("[relay] %s connected: id=%s room=%s (isolated=%v)", role, id, room, admit != "")
 
 			if role == "master" {
 				req, _ := protocol.MakeEnvelope("announce_request", id, "*", room, nil)

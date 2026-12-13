@@ -267,7 +267,7 @@
       <div id="emptyMonitor" class="panel-box" style="text-align:center; padding:44px;">
         <h3 style="justify-content:center;">No Student Endpoints Connected</h3>
         <p style="color:var(--muted); font-size:13px; max-width:580px; margin:8px auto;">
-          Use <b>AMURAN Configurator</b> to generate your 4096-bit RSA key, configure Relay/LAN settings, and export a password-protected <code>.veyonauth</code> file for Student PCs.
+          Use <b>AMURAN Configurator</b> to generate your 4096-bit RSA key, configure Tailscale/Cloudflare/LAN settings, and save a password-protected <code>.amuranauth</code> (or <code>.veyonauth</code>) file directly for Student PCs.
         </p>
         <div class="row" style="justify-content:center; margin-top:16px;">
           <a class="btn primary" href="/configurator.html" target="_blank">Open AMURAN Configurator</a>
@@ -280,7 +280,7 @@
   </main>
 
   <footer>
-    <span>AMURAN Monitor v2.0 · Reference Architecture: <a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);text-decoration:none;">Veyon (GPLv2)</a></span>
+    <span>AMURAN Monitor v2.2 · Reference Architecture: <a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);text-decoration:none;">Veyon (GPLv2)</a></span>
     <span class="bk-watermark">DEVELOPED BY BK</span>
   </footer>
 
@@ -367,17 +367,17 @@
         <div class="row" style="margin-bottom:14px;">
           <img src="/assets/amuran-logo.png" style="width:48px;height:48px;border-radius:10px;" />
           <div>
-            <div style="font-size:16px;font-weight:700;">AMURAN Monitor v2.0</div>
+            <div style="font-size:16px;font-weight:700;">AMURAN Monitor v2.2</div>
             <div style="color:var(--muted);">Acting Developer: <b style="color:var(--accent);">BK</b></div>
           </div>
         </div>
         <p>AMURAN Monitor is a clean-room Go + Web UI reimplementation of classroom monitoring and management software inspired by and compatible with <b>Veyon</b> (<a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);">github.com/veyon/veyon</a>, GPLv2).</p>
         <p><b>Added Features Beyond Veyon:</b></p>
         <ul style="color:var(--muted); margin-top:4px;">
-          <li>Cross-ISP WAN Reverse-Tunnel Relay (no port forwarding or VPN required)</li>
-          <li>ECDH P-256 + AES-256-GCM End-to-End Encrypted Sessions &amp; Anti-Replay</li>
+          <li>Cross-ISP WAN Reverse-Tunnel Relay with permission-gated Tailscale &amp; Cloudflare automation</li>
+          <li>ECDH P-256 + AES-256-GCM E2EE + unique per-room HMAC admission isolation</li>
           <li>Dual-Master (Primary Master + Co-Master) Simultaneous Monitoring</li>
-          <li>One-File <code>.veyonauth</code> Student Auto-Onboarding</li>
+          <li>Native <code>.amuranauth</code> primary onboarding + <code>.veyonauth</code> &amp; Veyon PEM compatibility</li>
           <li>Anti-Trojan Executable Upload Guard &amp; 3-Attempt Auth Lockout</li>
         </ul>
       </div>

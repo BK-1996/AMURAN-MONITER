@@ -3,10 +3,12 @@
            Acting Developer: BK  |  Guide Written by: Antigravity
 ================================================================================
 
-Welcome to AMURAN Monitor (v2.0)!
-This guide explains in plain, simple steps how to create your security key,
-connect Student PCs (on the same Wi-Fi OR different ISPs), allow a second
-Master (Co-Master) to monitor the same PC, and keep everything safe.
+Welcome to AMURAN Monitor (v2.2)!
+This desktop application explains in plain steps how to create your security
+key (.amuranauth primary or .veyonauth compatible), connect Student PCs across
+the same Wi-Fi OR different ISPs (Tailscale / Cloudflare with permission),
+allow a Co-Master to monitor the same PC, and keep sessions cryptographically
+isolated.
 
 --------------------------------------------------------------------------------
 WHAT IS IN YOUR INSTALL FOLDER?
@@ -15,14 +17,14 @@ Running AMURAN-Monitor-Setup.exe opens the graphical Windows Setup Wizard
 where you choose the role of the computer:
   1. Student PC Only -> Installs ONLY the background Student Agent, Key Import
                         tool, and Uninstaller (zero Master/Config options).
-  2. Master PC Only  -> Installs AMURAN Monitor (clean Monitoring Console) and
-                        AMURAN Configurator (Keys, Defaults, Relay, .veyonauth).
+  2. Master PC Only  -> Installs AMURAN Monitor (Desktop Monitoring Console) and
+                        AMURAN Configurator (Keys, Defaults, Cross-ISP & .amuranauth).
   3. Both (Dual-Role)-> Installs Master Console, AMURAN Configurator, AND Student
                         Agent with local "Student Self-Mode" privacy toggles.
 
 Main Files:
-  AMURAN-Monitor.exe      -> Double-click to open Monitoring Console (or Import UI on Student PC)
-  AMURAN-Configurator.exe -> Supporting app to manage Keys, Defaults, Relay & .veyonauth
+  AMURAN-Monitor.exe      -> Double-click to open Standalone Desktop Console (or Import UI on Student PC)
+  AMURAN-Configurator.exe -> Supporting Desktop app to manage Keys, Tailscale/Cloudflare & .amuranauth
   amuran-uninstall.exe    -> Protected Uninstaller (requires Master permission / password)
   bin\amuran-master.exe   -> Teacher/Master console engine (Master / Both role)
   bin\amuran-agent.exe    -> Low-RAM Student PC background app (Student / Both role)
@@ -43,33 +45,41 @@ STEP 2: GENERATE YOUR SECURITY KEY (OR IMPORT A REAL VEYON KEY)
 --------------------------------------------------------------------------------
 Inside AMURAN Configurator -> "Authentication Keys":
 
-  OPTION A — Create a New Key (Easiest):
-    1. Type a simple name (example: class1) and click "Generate 4096-bit RSA Pair".
-    2. Your key is created and automatically set as Active.
+  OPTION A — Create a New Key & Save Directly (Easiest, No Manual Copy):
+    1. Type a simple name (example: class1) and click "Generate & Save .amuranauth...".
+    2. Your 4096-bit RSA key + unique Room Secret are created, and Windows opens a
+       "Save As" dialog so you can save class1.amuranauth straight to a USB or Desktop.
 
   OPTION B — Use an Existing Veyon Key:
     * Click "Import Real Veyon Keys (C:\ProgramData\Veyon\keys)" or import any
       ".pem" key file.
 
 --------------------------------------------------------------------------------
-STEP 3: CREATE THE STUDENT CONNECT FILE (.veyonauth) WITH IMPORT PASSWORD
+STEP 3: CROSS-ISP SETUP (TAILSCALE OR CLOUDFLARE) & .amuranauth FILE
 --------------------------------------------------------------------------------
+Inside AMURAN Configurator -> "Network & Computers":
+  * AMURAN never downloads Tailscale or Cloudflare silently without permission.
+  * Click "Setup Tailscale (Ask Permission)" or "Start Cloudflare Tunnel (Ask
+    Permission)" and approve the prompt to automatically configure ports & Relay URL.
+
 Inside AMURAN Configurator -> "Student Onboarding":
   1. Key name: leave blank (uses your Active key) or enter "class1".
-  2. Relay URL (for different ISPs): ws://127.0.0.1:8443 for local tests, or
-     your wss://... address running bin\amuran-relay.exe.
-  3. Location: enter a room name (example: Lab-01).
-  4. Import & Uninstall Password (recommended): enter a Master password.
-  5. Default Network Mode: leave on "Any Network" or choose "LAN Only".
-  6. Click "Create & Download .veyonauth".
+  2. Relay URL: filled automatically by Tailscale/Cloudflare, or ws://127.0.0.1:8443.
+  3. Format: AMURAN Auth (.amuranauth — Primary) or Veyon (.veyonauth).
+  4. Transport Mode: Auto, Tailscale Mesh, or Cloudflare Tunnel.
+  5. Import & Uninstall Password (recommended): enter a Master password.
+  6. Click "Create & Save As..." (opens native Save As dialog) or "Download in Browser".
 
 --------------------------------------------------------------------------------
 STEP 4: AUTOMATED STUDENT PC SETUP (IMPORT KEY ONLY)
 --------------------------------------------------------------------------------
 1. Run AMURAN-Monitor-Setup.exe on the Student PC and choose "Student PC".
-2. Double-click "AMURAN Student" (or copy class1.veyonauth next to the app),
-   pick the .veyonauth file, and enter the Import Password once.
-3. On a Student-Only PC, students ONLY see the Key Import box and connection
+2. Double-click "AMURAN Student" (or place class1.amuranauth in Downloads/Desktop
+   or next to the app), pick the .amuranauth/.veyonauth file, and enter the Import
+   Password once.
+3. If your Master chose Tailscale transport, Student PC asks permission once to
+   install/connect Tailscale — click Allow and finish sign-in if prompted.
+4. On a Student-Only PC, students ONLY see the Key Import box and connection
    status—no settings, stop buttons, or privacy overrides exist.
 
 --------------------------------------------------------------------------------
@@ -77,7 +87,7 @@ DUAL-ROLE ("BOTH") MODE — PARENT MASTER PRIVACY TOGGLES
 --------------------------------------------------------------------------------
 If a Master PC was installed with the "Both (Master + Student)" role, a
 "Student Self-Mode" button appears in the top bar (and in AMURAN Configurator):
-  - Enroll under a senior Parent Master with their .veyonauth file
+  - Enroll under a senior Parent Master with their .amuranauth or .veyonauth file
   - Toggle "Allow Continuous Screen Monitoring" or pause sharing anytime
   - Toggle "Allow Parent Master Remote Control" vs View-Only
 (These options NEVER appear on a Student-Only installation.)
@@ -106,14 +116,14 @@ STEP 5: HOW TWO PEOPLE CAN MONITOR THE SAME PC (PRIMARY MASTER + CO-MASTER)
 --------------------------------------------------------------------------------
 AMURAN Monitor lets TWO (or more) teachers/admins monitor the same Student PC:
 
-  1. The Co-Master opens AMURAN Monitor on their PC, generates their own key
+  1. The Co-Master opens AMURAN Configurator on their PC, generates their own key
      (example: comaster), and clicks "Export PEM" on their PUBLIC key.
-  2. The Primary Master goes to "Keys & Onboarding" -> Box 4:
+  2. The Primary Master goes to "Student Onboarding":
      - Selects the Co-Master's public ".pem" file (or pastes it).
-     - Clicks "Create & Download .veyonauth".
-     - Imports that ".veyonauth" on the Student PC(s).
-  3. The Co-Master opens "Network & Relay", pastes the Primary Master's
-     "Room ID" (fingerprint shown on Primary Master), and clicks "Save & Connect".
+     - Clicks "Create & Save As..." (.amuranauth or .veyonauth).
+     - Imports that ".amuranauth" file on the Student PC(s).
+  3. The Primary Master clicks "Copy Room ID + Secret" under "Network & Computers".
+     The Co-Master pastes the Room ID and Room Secret and clicks "Save & Connect".
 
 Both Masters now have their OWN encrypted AES-256-GCM session to the Student
 PC and can view/monitor simultaneously!

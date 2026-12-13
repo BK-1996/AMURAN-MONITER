@@ -42,6 +42,7 @@ var (
 	procLockWorkStation        = user32.NewProc("LockWorkStation")
 	procMessageBoxW            = user32.NewProc("MessageBoxW")
 	procGetOpenFileNameW       = comdlg32.NewProc("GetOpenFileNameW")
+	procGetSaveFileNameW       = comdlg32.NewProc("GetSaveFileNameW")
 )
 
 func init() {
@@ -436,10 +437,22 @@ func ShowTextMessage(title, msg string) {
 	}()
 }
 
+func ConfirmPrompt(title, msg string) bool {
+	tPtr, _ := syscall.UTF16PtrFromString(title)
+	mPtr, _ := syscall.UTF16PtrFromString(msg)
+	// MB_YESNO (0x04) | MB_ICONQUESTION (0x20) | MB_TOPMOST (0x40000)
+	ret, _, _ := procMessageBoxW.Call(0, uintptr(unsafe.Pointer(mPtr)), uintptr(unsafe.Pointer(tPtr)), 0x00040024)
+	return ret == 6 // IDYES
+}
+
 func OpenFileDialog(title string) (string, error) {
 	buf := make([]uint16, 1024)
 	tPtr, _ := syscall.UTF16PtrFromString(title)
-	filter := append(syscall.StringToUTF16("AMURAN Onboarding (*.veyonauth)"), syscall.StringToUTF16("*.veyonauth")...)
+	filter := append(syscall.StringToUTF16("AMURAN Auth Files (*.amuranauth;*.veyonauth)"), syscall.StringToUTF16("*.amuranauth;*.veyonauth")...)
+	filter = append(filter, syscall.StringToUTF16("AMURAN Auth (*.amuranauth)")...)
+	filter = append(filter, syscall.StringToUTF16("*.amuranauth")...)
+	filter = append(filter, syscall.StringToUTF16("Veyon Compatibility (*.veyonauth)")...)
+	filter = append(filter, syscall.StringToUTF16("*.veyonauth")...)
 	filter = append(filter, syscall.StringToUTF16("All Files (*.*)")...)
 	filter = append(filter, syscall.StringToUTF16("*.*")...)
 	filter = append(filter, 0)
@@ -450,11 +463,40 @@ func OpenFileDialog(title string) (string, error) {
 		lpstrFile:   &buf[0],
 		nMaxFile:    uint32(len(buf)),
 		lpstrTitle:  tPtr,
-		flags:       0x00080000 | 0x00001000 | 0x00000800,
+		flags:       0x00080000 | 0x00001000 | 0x00000800 | 0x00000008,
 	}
 	ret, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
 	if ret == 0 {
 		return "", fmt.Errorf("file dialog cancelled")
+	}
+	return syscall.UTF16ToString(buf), nil
+}
+
+// SaveFileDialog opens the native Windows Save As dialog and returns the selected destination path.
+func SaveFileDialog(title, defaultName, filterDesc, filterPattern, defaultExt string) (string, error) {
+	buf := make([]uint16, 1024)
+	if defaultName != "" {
+		copy(buf, syscall.StringToUTF16(defaultName))
+	}
+	tPtr, _ := syscall.UTF16PtrFromString(title)
+	defExtPtr, _ := syscall.UTF16PtrFromString(defaultExt)
+	filter := append(syscall.StringToUTF16(filterDesc), syscall.StringToUTF16(filterPattern)...)
+	filter = append(filter, syscall.StringToUTF16("All Files (*.*)")...)
+	filter = append(filter, syscall.StringToUTF16("*.*")...)
+	filter = append(filter, 0)
+
+	ofn := openFileNameW{
+		lStructSize: uint32(unsafe.Sizeof(openFileNameW{})),
+		lpstrFilter: &filter[0],
+		lpstrFile:   &buf[0],
+		nMaxFile:    uint32(len(buf)),
+		lpstrTitle:  tPtr,
+		lpstrDefExt: defExtPtr,
+		flags:       0x00080000 | 0x00000002 | 0x00000800 | 0x00000008, // EXPLORER | OVERWRITEPROMPT | PATHMUSTEXIST | NOCHANGEDIR
+	}
+	ret, _, _ := procGetSaveFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	if ret == 0 {
+		return "", fmt.Errorf("save dialog cancelled")
 	}
 	return syscall.UTF16ToString(buf), nil
 }

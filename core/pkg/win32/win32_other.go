@@ -41,9 +41,15 @@ func KeyEvent(vk int, down bool)                         {}
 func TypeText(text string)                               {}
 func SendKeyCombo(vks []int)                             {}
 func LockScreen() error                                  { return nil }
-func ShowTextMessage(title, msg string)                  {}
+func ShowTextMessage(title, msg string) {}
+func ConfirmPrompt(title, msg string) bool {
+	return false
+}
 func OpenFileDialog(title string) (string, error) {
 	return "", fmt.Errorf("file dialog only supported on Windows")
+}
+func SaveFileDialog(title, defaultName, filterDesc, filterPattern, defaultExt string) (string, error) {
+	return "", fmt.Errorf("save dialog only supported on Windows")
 }
 func PowerDown() error             { return exec.Command("shutdown", "-h", "now").Start() }
 func Reboot() error                { return exec.Command("shutdown", "-r", "now").Start() }

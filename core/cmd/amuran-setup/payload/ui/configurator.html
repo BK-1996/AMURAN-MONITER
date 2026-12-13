@@ -171,13 +171,17 @@
 
       <section id="sec-keys" class="hidden">
         <div class="panel-box">
-          <h3>1. Generate New 4096-bit RSA Key Pair (Veyon PEM Compatible)</h3>
+          <h3>1. Generate New 4096-bit RSA Key Pair (AMURAN + Veyon PEM Compatible)</h3>
           <div class="row">
             <input id="newKeyName" placeholder="Key name (e.g. classroom1)" />
-            <button class="btn primary" onclick="generateKey()">Generate 4096-bit RSA Pair</button>
+            <button class="btn primary" onclick="generateKey(true)">Generate &amp; Save .amuranauth...</button>
+            <button class="btn" onclick="generateKey(false)">Generate Key Only</button>
             <button class="btn" onclick="importSystemKeys()">Import Real Veyon Keys (C:\ProgramData\Veyon\keys)</button>
             <button class="btn" onclick="copyRoomId()">Copy Shared Room ID</button>
           </div>
+          <p style="color:var(--muted);font-size:11.5px;margin:4px 0 0;">
+            <b>Generate &amp; Save .amuranauth...</b> creates a 4096-bit RSA pair, binds a unique cryptographic Room Secret, and opens Windows <i>Save As</i> so you can save directly to USB or Desktop with zero manual copy.
+          </p>
         </div>
         <div class="panel-box">
           <h3>2. Import Real Veyon .PEM Key File</h3>
@@ -199,17 +203,26 @@
 
       <section id="sec-onboarding" class="hidden">
         <div class="panel-box">
-          <h3>Create Student Onboarding Document (.veyonauth)</h3>
+          <h3>Create Student Onboarding Document (.amuranauth Primary / .veyonauth Compatible)</h3>
           <p style="color:var(--muted);font-size:12px;margin-top:0;">
-            Bundle your Primary Master public key, default network policy, Import Password, and an optional Co-Master key into one file for Student PCs.
+            Bundle your Primary Master public key, unique per-room HMAC Secret, Cross-ISP transport policy, Import Password, and optional Co-Master key into one file for Student PCs.
           </p>
           <div class="row">
             <input id="docKeyName" placeholder="Primary Key (default: active)" />
-            <input id="docRelayUrl" placeholder="Relay URL (e.g. ws://127.0.0.1:8443)" style="min-width:250px;" />
+            <input id="docRelayUrl" placeholder="Relay URL (e.g. ws://127.0.0.1:8443 or wss://...)" style="min-width:250px;" />
             <input id="docLocation" placeholder="Classroom / Location" value="Lab-01" />
           </div>
           <div class="row">
             <input id="docImportPassword" type="password" placeholder="Import &amp; Uninstall Password (recommended)" style="min-width:270px;" />
+            <select id="docFormat">
+              <option value="amuran">Format: AMURAN Auth (.amuranauth — Primary)</option>
+              <option value="veyon">Format: Veyon Compatibility (.veyonauth)</option>
+            </select>
+            <select id="docTransport">
+              <option value="auto">Transport: Auto (LAN + Relay)</option>
+              <option value="tailscale">Transport: Tailscale Mesh (Ask Permission)</option>
+              <option value="cloudflare">Transport: Cloudflare Tunnel (Cross-ISP)</option>
+            </select>
             <select id="docNetworkMode">
               <option value="auto">Default: Any Network (WAN + LAN + Tailscale)</option>
               <option value="lan_only">LAN Only</option>
@@ -218,21 +231,37 @@
           <div class="row">
             <input id="docCoMasterName" placeholder="Optional Co-Master Key Name" />
             <input type="file" accept=".pem" onchange="loadCoMasterPem(event)" title="Optional Co-Master Public PEM" />
-            <button class="btn primary" onclick="createOnboardingDoc()">Create &amp; Download .veyonauth</button>
+            <button class="btn primary" onclick="saveOnboardingAs()">Create &amp; Save As...</button>
+            <button class="btn" onclick="createOnboardingDoc()">Download in Browser</button>
           </div>
           <textarea id="docCoMasterPem" rows="3" placeholder="(Optional) Paste Co-Master Public Key PEM here if allowing a second Master..."></textarea>
-          <textarea id="docPreview" rows="6" readonly placeholder="Generated .veyonauth document JSON will appear here..." style="margin-top:8px;"></textarea>
+          <textarea id="docPreview" rows="6" readonly placeholder="Generated .amuranauth / .veyonauth JSON will appear here..." style="margin-top:8px;"></textarea>
         </div>
       </section>
 
       <section id="sec-network" class="hidden">
         <div class="panel-box">
+          <h3>Cross-ISP Automation (Permission-Gated Tailscale &amp; Cloudflare)</h3>
+          <p style="color:var(--muted);font-size:12px;margin-top:0;">
+            Nothing is downloaded without your explicit permission. Once permitted, AMURAN automates installation, firewall ports (8443/12100/12101), and uniquely binds your Relay Room Secret so nobody outside your authorized keys can join.
+          </p>
+          <div class="row">
+            <span id="tsStatus" class="badge">Tailscale: Checking...</span>
+            <button class="btn primary" onclick="setupTailscale()">Setup Tailscale (Ask Permission)</button>
+            <span id="cfStatus" class="badge">Cloudflare: Checking...</span>
+            <button class="btn primary" onclick="setupCloudflare()">Start Cloudflare Tunnel (Ask Permission)</button>
+            <button class="btn" onclick="refreshTransportStatus()">Refresh Status</button>
+          </div>
+          <div id="tsLoginLink" style="font-size:12px;color:#34D399;margin-top:6px;"></div>
+        </div>
+        <div class="panel-box">
           <h3>WAN Cross-ISP Relay Configuration</h3>
           <div class="row">
-            <input id="relayUrlInput" placeholder="ws://127.0.0.1:8443" style="min-width:280px;" />
-            <input id="roomIdInput" placeholder="Optional: Co-Master Room ID (blank = Active Key)" style="min-width:290px;" />
+            <input id="relayUrlInput" placeholder="ws://127.0.0.1:8443" style="min-width:260px;" />
+            <input id="roomIdInput" placeholder="Optional: Co-Master Room ID (blank = Active Key)" style="min-width:250px;" />
+            <input id="roomSecretInput" placeholder="Optional: Co-Master Room Secret" style="min-width:240px;" />
             <button class="btn primary" onclick="saveRelay()">Save &amp; Connect</button>
-            <button class="btn" onclick="copyRoomId()">Copy Room ID</button>
+            <button class="btn" onclick="copyRoomCredentials()">Copy Room ID + Secret</button>
           </div>
         </div>
         <div class="panel-box">
@@ -274,9 +303,9 @@
           <label class="chk"><input type="checkbox" id="bothRemote" /> Allow Parent Master Remote Control (Mouse, Keyboard, Apps)</label>
           <button class="btn primary" onclick="saveBothPrivacy()">Apply Parent Master Privacy Settings</button>
           <hr style="border-color:var(--border);margin:18px 0;">
-          <h3>Enroll This Master Under a Parent Master (.veyonauth)</h3>
+          <h3>Enroll This Master Under a Parent Master (.amuranauth / .veyonauth)</h3>
           <div class="row">
-            <input id="bothDocFile" type="file" accept=".veyonauth,.json" />
+            <input id="bothDocFile" type="file" accept=".amuranauth,.veyonauth,.json" />
             <input id="bothDocPw" type="password" placeholder="Parent Import Password" />
             <button class="btn primary" onclick="importParentOnboarding()">Import Parent Key</button>
           </div>
@@ -286,7 +315,7 @@
   </div>
 
   <footer>
-    <span>AMURAN Configurator v2.0 · Reference Architecture: <a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);text-decoration:none;">Veyon (GPLv2)</a></span>
+    <span>AMURAN Configurator v2.2 · Reference Architecture: <a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);text-decoration:none;">Veyon (GPLv2)</a></span>
     <span class="bk-watermark">DEVELOPED BY BK</span>
   </footer>
 

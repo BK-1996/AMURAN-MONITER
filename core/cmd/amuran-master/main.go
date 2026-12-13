@@ -39,6 +39,8 @@ type MasterConfig struct {
 	MasterID           string          `json:"master_id"`
 	ActiveKey          string          `json:"active_key"`
 	RoomID             string          `json:"room_id,omitempty"`
+	RoomSecret         string          `json:"room_secret,omitempty"`
+	PreferredTransport string          `json:"preferred_transport,omitempty"`
 	RelayURL           string          `json:"relay_url"`
 	DefaultAgentPort   int             `json:"default_agent_port,omitempty"`
 	DefaultLocation    string          `json:"default_location,omitempty"`
@@ -196,6 +198,24 @@ func (ms *masterServer) effectiveRoomID() string {
 		return r
 	}
 	return ms.activeFingerprint()
+}
+
+func (ms *masterServer) effectiveRoomSecret() string {
+	ms.mu.RLock()
+	custom := ms.cfg.RoomSecret
+	keyName := ms.cfg.ActiveKey
+	ms.mu.RUnlock()
+	if custom != "" {
+		return custom
+	}
+	if keyName == "" {
+		return ""
+	}
+	sec, err := ms.ks.EnsureRoomSecret(keyName)
+	if err != nil {
+		return ""
+	}
+	return sec
 }
 
 func (ms *masterServer) handleIncomingEnvelope(conn *ws.Conn, raw []byte) {
@@ -445,11 +465,15 @@ func (ms *masterServer) startRelayLoop() {
 			masterID := ms.cfg.MasterID
 			ms.mu.RUnlock()
 			room := ms.effectiveRoomID()
+			roomSec := ms.effectiveRoomSecret()
 			if relayURL == "" {
 				time.Sleep(1 * time.Second)
 				continue
 			}
 			wsURL := strings.TrimRight(relayURL, "/") + "/ws/master?room=" + room + "&id=" + masterID
+			if roomSec != "" {
+				wsURL += "&admit=" + crypto.ComputeRoomAdmitTag(roomSec, room)
+			}
 			c, err := ws.Dial(wsURL)
 			if err != nil {
 				time.Sleep(2 * time.Second)
@@ -772,24 +796,26 @@ func main() {
 
 		_, realVeyonErr := os.Stat(crypto.RealVeyonSystemKeyDir())
 		writeJSON(w, 200, map[string]interface{}{
-			"product":              "AMURAN Monitor",
-			"version":              "2.0.0",
-			"developer":            "BK",
-			"install_role":         ms.installRole,
-			"default_agent_port":   cfgCopy.DefaultAgentPort,
-			"default_location":     cfgCopy.DefaultLocation,
-			"default_network_mode": cfgCopy.DefaultNetworkMode,
-			"master_id":            cfgCopy.MasterID,
-			"active_key":           cfgCopy.ActiveKey,
-			"active_fingerprint":   ms.activeFingerprint(),
-			"room_id":              ms.effectiveRoomID(),
-			"relay_url":            cfgCopy.RelayURL,
-			"relay_connected":      relayConn,
-			"tailscale_ip":         detectLocalTailscaleIP(),
-			"keystore_dir":         ks.BaseDir,
-			"real_veyon_keys_dir":  crypto.RealVeyonSystemKeyDir(),
-			"real_veyon_detected":  realVeyonErr == nil,
-			"e2ee_sessions":        sessCount,
+			"product":                "AMURAN Monitor",
+			"version":                "2.2.0",
+			"developer":              "BK",
+			"install_role":           ms.installRole,
+			"default_agent_port":     cfgCopy.DefaultAgentPort,
+			"default_location":       cfgCopy.DefaultLocation,
+			"default_network_mode":   cfgCopy.DefaultNetworkMode,
+			"preferred_transport":    cfgCopy.PreferredTransport,
+			"master_id":              cfgCopy.MasterID,
+			"active_key":             cfgCopy.ActiveKey,
+			"active_fingerprint":     ms.activeFingerprint(),
+			"room_id":                ms.effectiveRoomID(),
+			"room_secret_configured": ms.effectiveRoomSecret() != "",
+			"relay_url":              cfgCopy.RelayURL,
+			"relay_connected":        relayConn,
+			"tailscale_ip":           detectLocalTailscaleIP(),
+			"keystore_dir":           ks.BaseDir,
+			"real_veyon_keys_dir":    crypto.RealVeyonSystemKeyDir(),
+			"real_veyon_detected":    realVeyonErr == nil,
+			"e2ee_sessions":          sessCount,
 		})
 	})
 
@@ -828,9 +854,100 @@ func main() {
 		}
 	})
 
+	type onboardingCreateReq struct {
+		KeyName            string `json:"key_name"`
+		CoMasterName       string `json:"comaster_name"`
+		CoMasterPEM        string `json:"comaster_pem"`
+		RelayURL           string `json:"relay_url"`
+		MasterHost         string `json:"master_host"`
+		MasterPort         int    `json:"master_port"`
+		TailscaleIP        string `json:"tailscale_ip"`
+		Location           string `json:"location"`
+		NetworkMode        string `json:"network_mode"`
+		PreferredTransport string `json:"preferred_transport"`
+		Format             string `json:"format"` // "amuran" (default, .amuranauth) or "veyon" (.veyonauth)
+		ImportPassword     string `json:"import_password"`
+	}
+
+	buildOnboardingDoc := func(body onboardingCreateReq) (*crypto.OnboardingDocument, string, error) {
+		ms.mu.RLock()
+		activeKey := ms.cfg.ActiveKey
+		cfgRelay := ms.cfg.RelayURL
+		cfgTransport := ms.cfg.PreferredTransport
+		ms.mu.RUnlock()
+
+		if body.KeyName == "" {
+			body.KeyName = activeKey
+		}
+		if body.RelayURL == "" {
+			body.RelayURL = cfgRelay
+		}
+		if body.TailscaleIP == "" {
+			body.TailscaleIP = detectLocalTailscaleIP()
+		}
+		if body.NetworkMode != "lan_only" {
+			body.NetworkMode = "auto"
+		}
+		if body.PreferredTransport == "" {
+			body.PreferredTransport = cfgTransport
+		}
+		if body.PreferredTransport == "" {
+			body.PreferredTransport = "auto"
+		}
+		var coMasters []crypto.AuthorizedMaster
+		if body.CoMasterPEM != "" {
+			cmName := body.CoMasterName
+			if cmName == "" {
+				cmName = "co-master"
+			}
+			coMasters = append(coMasters, crypto.AuthorizedMaster{
+				KeyName:      cmName,
+				Role:         "co_master",
+				PublicKeyPEM: body.CoMasterPEM,
+			})
+		} else if body.CoMasterName != "" {
+			if pubBytes, _, err := ks.ExportPEM(body.CoMasterName, "public"); err == nil {
+				coMasters = append(coMasters, crypto.AuthorizedMaster{
+					KeyName:      body.CoMasterName,
+					Role:         "co_master",
+					PublicKeyPEM: string(pubBytes),
+				})
+			}
+		}
+
+		veyonCompat := strings.EqualFold(body.Format, "veyon")
+		ext := "amuranauth"
+		if veyonCompat {
+			ext = "veyonauth"
+		}
+		doc, err := ks.CreateOnboardingDocumentWithOptions(crypto.OnboardingOptions{
+			KeyName:            body.KeyName,
+			RelayURL:           body.RelayURL,
+			MasterHost:         body.MasterHost,
+			MasterPort:         body.MasterPort,
+			TailscaleIP:        body.TailscaleIP,
+			Location:           body.Location,
+			NetworkMode:        body.NetworkMode,
+			PreferredTransport: body.PreferredTransport,
+			ImportPassword:     body.ImportPassword,
+			VeyonCompat:        veyonCompat,
+			CoMasters:          coMasters,
+		})
+		return doc, ext, err
+	}
+
 	mux.HandleFunc("/api/keys/generate", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Name string `json:"name"`
+			Name               string `json:"name"`
+			SaveDialog         bool   `json:"save_dialog"`
+			RelayURL           string `json:"relay_url"`
+			MasterHost         string `json:"master_host"`
+			MasterPort         int    `json:"master_port"`
+			Location           string `json:"location"`
+			NetworkMode        string `json:"network_mode"`
+			PreferredTransport string `json:"preferred_transport"`
+			Format             string `json:"format"`
+			ImportPassword     string `json:"import_password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -841,12 +958,48 @@ func main() {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
+		_, _ = ks.EnsureRoomSecret(priv.Name)
 		ms.mu.Lock()
 		ms.cfg.ActiveKey = priv.Name
 		ms.mu.Unlock()
 		ms.saveConfig()
 		ms.restartRelay()
-		writeJSON(w, 200, map[string]interface{}{"private": priv, "public": pub})
+
+		resp := map[string]interface{}{"private": priv, "public": pub}
+		if body.SaveDialog {
+			doc, ext, docErr := buildOnboardingDoc(onboardingCreateReq{
+				KeyName:            priv.Name,
+				RelayURL:           body.RelayURL,
+				MasterHost:         body.MasterHost,
+				MasterPort:         body.MasterPort,
+				Location:           body.Location,
+				NetworkMode:        body.NetworkMode,
+				PreferredTransport: body.PreferredTransport,
+				Format:             body.Format,
+				ImportPassword:     body.ImportPassword,
+			})
+			if docErr == nil {
+				defaultFile := priv.Name + "." + ext
+				filterDesc := "AMURAN Auth File (*.amuranauth)"
+				filterPat := "*.amuranauth"
+				if ext == "veyonauth" {
+					filterDesc = "Veyon Compatibility Auth (*.veyonauth)"
+					filterPat = "*.veyonauth"
+				}
+				savePath, dlgErr := win32.SaveFileDialog("Save Generated Master Onboarding Key", defaultFile, filterDesc, filterPat, ext)
+				if dlgErr == nil && savePath != "" {
+					docBytes, _ := json.MarshalIndent(doc, "", "  ")
+					if wErr := os.WriteFile(savePath, docBytes, 0600); wErr == nil {
+						resp["saved_path"] = savePath
+					} else {
+						resp["save_error"] = wErr.Error()
+					}
+				} else {
+					resp["save_canceled"] = true
+				}
+			}
+		}
+		writeJSON(w, 200, resp)
 	})
 
 	mux.HandleFunc("/api/keys/import", func(w http.ResponseWriter, r *http.Request) {
@@ -923,64 +1076,192 @@ func main() {
 	})
 
 	mux.HandleFunc("/api/onboarding/create", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			KeyName        string `json:"key_name"`
-			CoMasterName   string `json:"comaster_name"`
-			CoMasterPEM    string `json:"comaster_pem"`
-			RelayURL       string `json:"relay_url"`
-			MasterHost     string `json:"master_host"`
-			MasterPort     int    `json:"master_port"`
-			TailscaleIP    string `json:"tailscale_ip"`
-			Location       string `json:"location"`
-			NetworkMode    string `json:"network_mode"`
-			ImportPassword string `json:"import_password"`
-		}
+		var body onboardingCreateReq
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		if body.KeyName == "" {
-			body.KeyName = ms.cfg.ActiveKey
-		}
-		if body.RelayURL == "" {
-			body.RelayURL = ms.cfg.RelayURL
-		}
-		if body.TailscaleIP == "" {
-			body.TailscaleIP = detectLocalTailscaleIP()
-		}
-		if body.NetworkMode != "lan_only" {
-			body.NetworkMode = "auto"
-		}
-		var coMasters []crypto.AuthorizedMaster
-		if body.CoMasterPEM != "" {
-			cmName := body.CoMasterName
-			if cmName == "" {
-				cmName = "co-master"
-			}
-			coMasters = append(coMasters, crypto.AuthorizedMaster{
-				KeyName:      cmName,
-				Role:         "co_master",
-				PublicKeyPEM: body.CoMasterPEM,
-			})
-		} else if body.CoMasterName != "" {
-			if pubBytes, _, err := ks.ExportPEM(body.CoMasterName, "public"); err == nil {
-				coMasters = append(coMasters, crypto.AuthorizedMaster{
-					KeyName:      body.CoMasterName,
-					Role:         "co_master",
-					PublicKeyPEM: string(pubBytes),
-				})
-			}
-		}
-
-		doc, err := ks.CreateProtectedOnboardingDocument(
-			body.KeyName, body.RelayURL, body.MasterHost, body.MasterPort,
-			body.TailscaleIP, body.Location, body.NetworkMode, body.ImportPassword, coMasters...,
-		)
+		doc, _, err := buildOnboardingDoc(body)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, 200, doc)
+	})
+
+	mux.HandleFunc("/api/onboarding/save-as", func(w http.ResponseWriter, r *http.Request) {
+		var body onboardingCreateReq
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		doc, ext, err := buildOnboardingDoc(body)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		defaultFile := doc.KeyName + "." + ext
+		filterDesc := "AMURAN Auth File (*.amuranauth)"
+		filterPat := "*.amuranauth"
+		if ext == "veyonauth" {
+			filterDesc = "Veyon Compatibility Auth (*.veyonauth)"
+			filterPat = "*.veyonauth"
+		}
+		savePath, dlgErr := win32.SaveFileDialog("Save AMURAN Student Onboarding File", defaultFile, filterDesc, filterPat, ext)
+		if dlgErr != nil || savePath == "" {
+			writeJSON(w, 200, map[string]interface{}{"ok": false, "canceled": true})
+			return
+		}
+		docBytes, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(savePath, docBytes, 0600); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "path": savePath, "format": doc.Format})
+	})
+
+	mux.HandleFunc("/api/room/credentials", func(w http.ResponseWriter, r *http.Request) {
+		ms.mu.RLock()
+		relayURL := ms.cfg.RelayURL
+		activeKey := ms.cfg.ActiveKey
+		ms.mu.RUnlock()
+		writeJSON(w, 200, map[string]interface{}{
+			"room_id":     ms.effectiveRoomID(),
+			"room_secret": ms.effectiveRoomSecret(),
+			"relay_url":   relayURL,
+			"active_key":  activeKey,
+		})
+	})
+
+	mux.HandleFunc("/api/transport/status", func(w http.ResponseWriter, r *http.Request) {
+		tsInst, tsExe, tsIP := win32.DetectTailscale()
+		cfInst, cfExe := win32.DetectCloudflared()
+		cfURL := win32.GetActiveCloudflaredURL(20241)
+		writeJSON(w, 200, map[string]interface{}{
+			"tailscale_installed":   tsInst,
+			"tailscale_exe":         tsExe,
+			"tailscale_ip":          tsIP,
+			"cloudflared_installed": cfInst,
+			"cloudflared_exe":       cfExe,
+			"cloudflared_url":       cfURL,
+		})
+	})
+
+	mux.HandleFunc("/api/transport/tailscale", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			writeJSON(w, 405, map[string]string{"error": "POST required"})
+			return
+		}
+		var body struct {
+			ConfirmPermission bool `json:"confirm_permission"`
+			UseNativePrompt   bool `json:"use_native_prompt"`
+			AutoApply         *bool `json:"auto_apply"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		confirmed := body.ConfirmPermission
+		if body.UseNativePrompt && !confirmed {
+			confirmed = win32.ConfirmPrompt(
+				"AMURAN Monitor - Tailscale Setup Permission",
+				"Allow AMURAN Monitor to install Tailscale (if not installed), open required firewall ports (8443/12100/12101), and connect this PC for cross-ISP monitoring?",
+			)
+		}
+		if !confirmed {
+			writeJSON(w, 403, map[string]interface{}{"ok": false, "error": "Explicit user permission is required before installing or connecting Tailscale"})
+			return
+		}
+		inst, exePath, _ := win32.DetectTailscale()
+		if !inst {
+			var err error
+			exePath, err = win32.InstallWingetPackage("Tailscale.Tailscale")
+			if err != nil {
+				writeJSON(w, 500, map[string]interface{}{"ok": false, "error": "Tailscale install failed: " + err.Error()})
+				return
+			}
+		}
+		win32.OpenAMURANFirewallPorts()
+		ip, loginURL, err := win32.EnsureTailscaleConnected(exePath)
+		if err != nil {
+			writeJSON(w, 500, map[string]interface{}{"ok": false, "error": err.Error(), "login_url": loginURL})
+			return
+		}
+		relayURL := ""
+		if ip != "" {
+			relayURL = "ws://" + ip + ":8443"
+			autoApply := body.AutoApply == nil || *body.AutoApply
+			if autoApply {
+				ms.mu.Lock()
+				ms.cfg.RelayURL = relayURL
+				ms.cfg.PreferredTransport = "tailscale"
+				ms.mu.Unlock()
+				ms.saveConfig()
+				ms.restartRelay()
+			}
+		}
+		writeJSON(w, 200, map[string]interface{}{
+			"ok":         true,
+			"ip":         ip,
+			"login_url":  loginURL,
+			"relay_url":  relayURL,
+			"needs_auth": loginURL != "" && ip == "",
+		})
+	})
+
+	mux.HandleFunc("/api/transport/cloudflare", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			writeJSON(w, 405, map[string]string{"error": "POST required"})
+			return
+		}
+		var body struct {
+			ConfirmPermission bool  `json:"confirm_permission"`
+			UseNativePrompt   bool  `json:"use_native_prompt"`
+			AutoApply         *bool `json:"auto_apply"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		confirmed := body.ConfirmPermission
+		if body.UseNativePrompt && !confirmed {
+			confirmed = win32.ConfirmPrompt(
+				"AMURAN Monitor - Cloudflare Tunnel Permission",
+				"Allow AMURAN Monitor to install cloudflared (if not installed) and start a private Cloudflare HTTPS/HTTP2 tunnel for your AMURAN Relay (port 8443)?",
+			)
+		}
+		if !confirmed {
+			writeJSON(w, 403, map[string]interface{}{"ok": false, "error": "Explicit user permission is required before installing or starting Cloudflare Tunnel"})
+			return
+		}
+		inst, exePath := win32.DetectCloudflared()
+		if !inst {
+			var err error
+			exePath, err = win32.InstallWingetPackage("Cloudflare.cloudflared")
+			if err != nil {
+				writeJSON(w, 500, map[string]interface{}{"ok": false, "error": "cloudflared install failed: " + err.Error()})
+				return
+			}
+		}
+		win32.OpenAMURANFirewallPorts()
+		relayURL, err := win32.StartCloudflaredTunnel(exePath, 20241, 8443)
+		if err != nil {
+			writeJSON(w, 500, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		autoApply := body.AutoApply == nil || *body.AutoApply
+		if autoApply && relayURL != "" {
+			ms.mu.Lock()
+			ms.cfg.RelayURL = relayURL
+			ms.cfg.PreferredTransport = "cloudflare"
+			ms.mu.Unlock()
+			ms.saveConfig()
+			ms.restartRelay()
+		}
+		writeJSON(w, 200, map[string]interface{}{
+			"ok":        true,
+			"relay_url": relayURL,
+		})
 	})
 
 	mux.HandleFunc("/api/permissions", func(w http.ResponseWriter, r *http.Request) {
@@ -1038,8 +1319,10 @@ func main() {
 
 	mux.HandleFunc("/api/config/relay", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			RelayURL string `json:"relay_url"`
-			RoomID   string `json:"room_id"`
+			RelayURL           string `json:"relay_url"`
+			RoomID             string `json:"room_id"`
+			RoomSecret         string `json:"room_secret"`
+			PreferredTransport string `json:"preferred_transport"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -1054,6 +1337,12 @@ func main() {
 			ms.cfg.RoomID = ""
 		} else {
 			ms.cfg.RoomID = body.RoomID
+		}
+		if body.RoomSecret != "" {
+			ms.cfg.RoomSecret = body.RoomSecret
+		}
+		if body.PreferredTransport != "" {
+			ms.cfg.PreferredTransport = body.PreferredTransport
 		}
 		relayOut := ms.cfg.RelayURL
 		ms.mu.Unlock()

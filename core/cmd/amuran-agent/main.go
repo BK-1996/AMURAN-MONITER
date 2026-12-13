@@ -34,13 +34,15 @@ import (
 const exitCodeMasterStopped = 42
 
 type AgentConfig struct {
-	AgentID           string                    `json:"agent_id"`
-	KeyName           string                    `json:"key_name"`
-	Fingerprint       string                    `json:"fingerprint"`
-	RoomID            string                    `json:"room_id"`
-	AuthorizedMasters []crypto.AuthorizedMaster `json:"authorized_masters"`
-	RelayURL          string                    `json:"relay_url"`
-	Location          string                    `json:"location"`
+	AgentID            string                    `json:"agent_id"`
+	KeyName            string                    `json:"key_name"`
+	Fingerprint        string                    `json:"fingerprint"`
+	RoomID             string                    `json:"room_id"`
+	RoomSecret         string                    `json:"room_secret,omitempty"`
+	AuthorizedMasters  []crypto.AuthorizedMaster `json:"authorized_masters"`
+	RelayURL           string                    `json:"relay_url"`
+	PreferredTransport string                    `json:"preferred_transport,omitempty"`
+	Location           string                    `json:"location"`
 	ListenAddr         string                    `json:"listen_addr"`
 	NetworkMode        string                    `json:"network_mode,omitempty"`
 	AdminHashB64       string                    `json:"admin_hash_b64,omitempty"`
@@ -327,12 +329,18 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
 	a.cfg.KeyName = doc.KeyName
 	a.cfg.Fingerprint = info.Fingerprint
 	a.cfg.RoomID = doc.RoomID
+	a.cfg.RoomSecret = doc.RoomSecret
 	a.cfg.AuthorizedMasters = doc.AuthorizedMasters
 	for _, am := range doc.AuthorizedMasters {
 		_, _ = a.ks.ImportPEM(am.KeyName, []byte(am.PublicKeyPEM), true)
 	}
 	if doc.RelayURL != "" {
 		a.cfg.RelayURL = doc.RelayURL
+	}
+	if doc.PreferredTransport != "" {
+		a.cfg.PreferredTransport = doc.PreferredTransport
+	} else {
+		a.cfg.PreferredTransport = "auto"
 	}
 	if doc.Location != "" {
 		a.cfg.Location = doc.Location
@@ -1153,15 +1161,19 @@ func listenPort(addr string) int {
 }
 
 func autoFindOnboardingNearby() string {
-	self, err := os.Executable()
-	if err != nil {
-		return ""
+	dirs := []string{"."}
+	if self, err := os.Executable(); err == nil {
+		dirs = append([]string{filepath.Dir(self)}, dirs...)
 	}
-	dirs := []string{filepath.Dir(self), "."}
-	for _, d := range dirs {
-		matches, _ := filepath.Glob(filepath.Join(d, "*.veyonauth"))
-		if len(matches) > 0 {
-			return matches[0]
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, "Desktop"), filepath.Join(home, "Downloads"))
+	}
+	for _, pat := range []string{"*.amuranauth", "*.veyonauth"} {
+		for _, d := range dirs {
+			matches, _ := filepath.Glob(filepath.Join(d, pat))
+			if len(matches) > 0 {
+				return matches[0]
+			}
 		}
 	}
 	return ""
@@ -1198,7 +1210,7 @@ func startLANDiscoveryResponder(rt *agentRuntime) {
 	}()
 }
 
-// Strict Student-Only UI: ONLY shows key import + read-only connection indicator (zero settings/stop/privacy controls).
+// Strict Student-Only UI: ONLY shows key import + approved Tailscale permission + read-only connection indicator.
 const studentOnlyStatusHTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>AMURAN Monitor — Student Onboarding</title>
 <style>
@@ -1206,19 +1218,27 @@ body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;p
 .box{max-width:500px;margin:24px auto;background:#0B110E;border:1px solid #1B2B23;border-radius:12px;padding:24px;}
 h2{margin:0 0 6px;color:#10B981;} p{color:#7F9F8E;font-size:13px;line-height:1.5;}
 .stat{padding:12px;background:#101915;border:1px solid #1B2B23;border-radius:8px;margin:14px 0;font-size:13px;}
+.tsbox{display:none;padding:12px;background:rgba(16,185,129,0.08);border:1px solid #10B981;border-radius:8px;margin-top:14px;font-size:13px;}
 .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(16,185,129,0.16);color:#34D399;border:1px solid rgba(16,185,129,0.35);}
 input,button{padding:9px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:8px;font-size:13px;}
 button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;}
+a{color:#34D399;}
 </style></head><body><div class="box">
 <h2>AMURAN Monitor — Student PC</h2>
 <p>Protected Classroom Endpoint (RSA-4096 + E2EE · Developer: BK)</p>
 <div id="info" class="stat">Checking status...</div>
-<h3 style="margin-bottom:6px;font-size:14px;">Import Master Key File (.veyonauth)</h3>
-<p style="margin-top:0;">Select the <code>.veyonauth</code> file from your teacher and enter the Import Password.</p>
-<input type="file" id="doc" accept=".veyonauth,.json" style="width:100%;box-sizing:border-box;" /><br>
+<h3 style="margin-bottom:6px;font-size:14px;">Import Master Key File (.amuranauth / .veyonauth)</h3>
+<p style="margin-top:0;">Select the <code>.amuranauth</code> (or <code>.veyonauth</code>) file from your teacher and enter the Import Password.</p>
+<input type="file" id="doc" accept=".amuranauth,.veyonauth,.json" style="width:100%;box-sizing:border-box;" /><br>
 <input type="password" id="pw" placeholder="Import Password" style="width:260px;" />
 <button onclick="imp()">Import &amp; Connect</button>
 <p id="msg" style="min-height:18px;color:#34D399;"></p>
+<div id="tsBox" class="tsbox">
+  <b>Cross-ISP Setup Permission (Tailscale)</b>
+  <p style="margin:6px 0 8px;">Your teacher configured Tailscale for cross-network monitoring. Download/connect Tailscale on this Student PC?</p>
+  <button onclick="setupTailscale()">Allow &amp; Setup Tailscale</button>
+  <p id="tsMsg" style="margin:6px 0 0;"></p>
+</div>
 <script>
 async function load(){
   try{
@@ -1237,6 +1257,22 @@ async function imp(){
   const el=document.getElementById('msg');
   el.style.color=d.ok?'#34D399':'#FCA5A5';
   el.textContent=d.ok?'Connected! Automatic startup is active.':('Error: '+d.error);
+  if(d.ok && d.needs_tailscale_permission){document.getElementById('tsBox').style.display='block';}
+  load();
+}
+async function setupTailscale(){
+  const m=document.getElementById('tsMsg');
+  m.textContent='Installing/connecting Tailscale (permission granted)...';
+  const r=await fetch('/setup-tailscale',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirm_permission:true})});
+  const d=await r.json();
+  if(d.ok && d.login_url && !d.ip){
+    m.innerHTML='Sign in once to authorize this PC: <a href="'+d.login_url+'" target="_blank">Open Tailscale Login</a>';
+  } else if(d.ok){
+    m.textContent='Tailscale connected ('+(d.ip||'ready')+'). Relay linking automatically!';
+  } else {
+    m.style.color='#FCA5A5';
+    m.textContent='Setup error: '+(d.error||'failed');
+  }
   load();
 }
 load();setInterval(load,4000);
@@ -1265,8 +1301,8 @@ button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:no
 <button onclick="savePrivacy()">Save Privacy Preferences</button>
 <p id="privMsg"></p>
 <hr style="border-color:#1B2B23;margin:16px 0;">
-<h3>Import Parent Master Key (.veyonauth)</h3>
-<input type="file" id="doc" accept=".veyonauth,.json" /><br>
+<h3>Import Parent Master Key (.amuranauth / .veyonauth)</h3>
+<input type="file" id="doc" accept=".amuranauth,.veyonauth,.json" /><br>
 <input type="password" id="pw" placeholder="Import Password (if protected)" style="width:260px;" />
 <button onclick="imp()">Import &amp; Connect</button>
 <p id="msg"></p>
@@ -1339,7 +1375,7 @@ func importDocInteractive(rt *agentRuntime, b []byte, pw string, allowPrompt boo
 		return err
 	}
 	for attempt := 0; attempt < 3 && (errors.Is(err, crypto.ErrPasswordRequired) || errors.Is(err, crypto.ErrWrongPassword)); attempt++ {
-		prompt := "Enter the Master Import Password to install this .veyonauth key:"
+		prompt := "Enter the Master Import Password to install this .amuranauth / .veyonauth key:"
 		if errors.Is(err, crypto.ErrWrongPassword) {
 			prompt = "Incorrect password. Re-enter the Master Import Password:"
 		}
@@ -1417,7 +1453,7 @@ func isLoopbackRequest(r *http.Request) bool {
 func main() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(64 << 20)
-	importDoc := flag.String("import", "", "Import .veyonauth onboarding document and auto-connect")
+	importDoc := flag.String("import", "", "Import .amuranauth or .veyonauth onboarding document and auto-connect")
 	importPEM := flag.String("import-pem", "", "Import real Veyon public .pem key file")
 	coMasterPEM := flag.String("add-comaster", "", "Authorize an additional Co-Master public .pem key")
 	password := flag.String("password", "", "Import password / Master Admin password")
@@ -1566,13 +1602,31 @@ func main() {
 			}
 		}
 		if !hasKeys && !*noPrompt && !*worker {
-			if picked, err := win32.OpenFileDialog("AMURAN Monitor Student — Select Onboarding File (.veyonauth)"); err == nil && picked != "" {
+			if picked, err := win32.OpenFileDialog("AMURAN Monitor Student — Select Onboarding File (.amuranauth / .veyonauth)"); err == nil && picked != "" {
 				if b, err := os.ReadFile(picked); err == nil {
 					if err := importDocInteractive(rt, b, *password, true); err == nil {
 						log.Printf("[amuran-agent] imported selected file: %s", picked)
 						hasKeys = true
 					} else if err != nil {
 						win32.ShowTextMessage("AMURAN Monitor — Import Failed", "Could not import onboarding document:\n"+err.Error())
+					}
+				}
+			}
+		}
+		if hasKeys && !*noPrompt && !*worker && rt.cfg.PreferredTransport == "tailscale" {
+			tsInst, tsExe, tsIP := win32.DetectTailscale()
+			if !tsInst || tsIP == "" {
+				if win32.ConfirmPrompt("AMURAN Monitor Student — Tailscale Permission", "Your teacher configured Tailscale for cross-ISP classroom connection.\n\nAllow AMURAN Student to download/install Tailscale (if missing) and connect this PC?") {
+					var err error
+					if !tsInst {
+						tsExe, err = win32.InstallWingetPackage("Tailscale.Tailscale")
+					}
+					if err == nil && tsExe != "" {
+						win32.OpenAMURANFirewallPorts()
+						ip, loginURL, connErr := win32.EnsureTailscaleConnected(tsExe)
+						if connErr == nil && loginURL != "" && ip == "" {
+							win32.ShowTextMessage("AMURAN Monitor — Tailscale Sign-In", "Please complete Tailscale login in your browser to link this Student PC:\n"+loginURL)
+						}
 					}
 				}
 			}
@@ -1636,7 +1690,7 @@ func main() {
 	}
 
 	if !hasKeys {
-		log.Printf("[amuran-agent] SECURITY FAIL-CLOSED: 0 authorized master keys installed. Open http://127.0.0.1%s to import .veyonauth.", rt.cfg.ListenAddr)
+		log.Printf("[amuran-agent] SECURITY FAIL-CLOSED: 0 authorized master keys installed. Open http://127.0.0.1%s to import .amuranauth / .veyonauth.", rt.cfg.ListenAddr)
 	} else {
 		log.Printf("[amuran-agent] loaded %d authorized master key(s) (mode=%s, E2EE AES-256-GCM + RSA-4096)", len(rt.authKeys), rt.cfg.NetworkMode)
 	}
@@ -1751,7 +1805,72 @@ func main() {
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": err.Error()})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "network_mode": rt.cfg.NetworkMode, "startup_enabled": rt.cfg.StartupEnabled})
+			tsInst, _, tsIP := win32.DetectTailscale()
+			needsTS := (rt.cfg.PreferredTransport == "tailscale") && (!tsInst || tsIP == "")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":                         true,
+				"network_mode":               rt.cfg.NetworkMode,
+				"startup_enabled":            rt.cfg.StartupEnabled,
+				"preferred_transport":        rt.cfg.PreferredTransport,
+				"needs_tailscale_permission": needsTS,
+				"tailscale_installed":        tsInst,
+				"tailscale_ip":               tsIP,
+			})
+		})
+		mux.HandleFunc("/setup-tailscale", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" {
+				http.Error(w, "POST required", 405)
+				return
+			}
+			if !isLoopbackRequest(r) {
+				http.Error(w, "loopback required", 403)
+				return
+			}
+			var req struct {
+				ConfirmPermission bool `json:"confirm_permission"`
+				UseNativePrompt   bool `json:"use_native_prompt"`
+			}
+			_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
+			confirmed := req.ConfirmPermission
+			if req.UseNativePrompt && !confirmed {
+				confirmed = win32.ConfirmPrompt(
+					"AMURAN Monitor Student — Tailscale Permission",
+					"Allow AMURAN Student to download/install Tailscale (if missing) and connect this PC for cross-ISP monitoring?",
+				)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if !confirmed {
+				w.WriteHeader(403)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": "Explicit permission required before installing or connecting Tailscale"})
+				return
+			}
+			tsInst, tsExe, _ := win32.DetectTailscale()
+			if !tsInst {
+				var err error
+				tsExe, err = win32.InstallWingetPackage("Tailscale.Tailscale")
+				if err != nil {
+					w.WriteHeader(500)
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": "Tailscale install failed: " + err.Error()})
+					return
+				}
+			}
+			win32.OpenAMURANFirewallPorts()
+			ip, loginURL, err := win32.EnsureTailscaleConnected(tsExe)
+			if err != nil {
+				w.WriteHeader(500)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": err.Error(), "login_url": loginURL})
+				return
+			}
+			select {
+			case rt.relayTrig <- struct{}{}:
+			default:
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":         true,
+				"ip":         ip,
+				"login_url":  loginURL,
+				"needs_auth": loginURL != "" && ip == "",
+			})
 		})
 		mux.HandleFunc("/request-permission", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != "POST" {
@@ -1878,6 +1997,7 @@ func main() {
 			aid := rt.cfg.AgentID
 			nMode := rt.cfg.NetworkMode
 			stopped := rt.cfg.MasterStopped
+			rSec := rt.cfg.RoomSecret
 			rt.mu.RUnlock()
 			if stopped {
 				return
@@ -1889,7 +2009,11 @@ func main() {
 				}
 				continue
 			}
-			wsURL := strings.TrimRight(rURL, "/") + "/ws/agent?room=" + rt.roomID() + "&id=" + aid
+			room := rt.roomID()
+			wsURL := strings.TrimRight(rURL, "/") + "/ws/agent?room=" + room + "&id=" + aid
+			if rSec != "" {
+				wsURL += "&admit=" + crypto.ComputeRoomAdmitTag(rSec, room)
+			}
 			log.Printf("[amuran-agent] connecting to WAN relay: %s", wsURL)
 			c, err := ws.DialTimeout(wsURL, 4*time.Second)
 			if err != nil {

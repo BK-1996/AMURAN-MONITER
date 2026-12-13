@@ -16,7 +16,7 @@ function switchSec(name) {
     document.getElementById('sec-' + id).classList.toggle('hidden', id !== name);
   });
   if (name === 'keys') loadKeys();
-  if (name === 'network') loadDirectory();
+  if (name === 'network') { loadDirectory(); refreshTransportStatus(); }
   if (name === 'security') loadAudit();
   if (name === 'both') loadBothPrivacy();
 }
@@ -50,6 +50,9 @@ async function refreshStatus() {
   }
   if (!document.getElementById('relayUrlInput').value) document.getElementById('relayUrlInput').value = data.relay_url || '';
   if (!document.getElementById('docRelayUrl').value) document.getElementById('docRelayUrl').value = data.relay_url || '';
+  if (data.preferred_transport) {
+    document.getElementById('docTransport').value = data.preferred_transport;
+  }
   if (data.room_id && data.active_fingerprint && data.room_id !== data.active_fingerprint) {
     document.getElementById('roomIdInput').value = data.room_id;
   }
@@ -98,14 +101,27 @@ async function loadKeys() {
   }
 }
 
-async function generateKey() {
+async function generateKey(askSave = false) {
   const name = document.getElementById('newKeyName').value.trim();
   if (!name) return toast('Enter a key name');
   toast('Generating 4096-bit RSA key pair...');
-  const res = await fetch('/api/keys/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+  const payload = {
+    name,
+    save_dialog: !!askSave,
+    relay_url: document.getElementById('docRelayUrl').value.trim(),
+    location: document.getElementById('docLocation').value.trim(),
+    network_mode: document.getElementById('docNetworkMode').value || 'auto',
+    preferred_transport: document.getElementById('docTransport').value || 'auto',
+    format: document.getElementById('docFormat').value || 'amuran',
+  };
+  const res = await fetch('/api/keys/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const data = await res.json();
   if (data.error) return toast(data.error);
-  toast(`Generated 4096-bit RSA key "${name}"`);
+  if (data.saved_path) {
+    toast(`Generated "${name}" and saved directly to ${data.saved_path}`);
+  } else {
+    toast(`Generated 4096-bit RSA key "${name}"`);
+  }
   loadKeys(); refreshStatus();
 }
 
@@ -160,35 +176,129 @@ async function deleteKey(name, type) {
   loadKeys();
 }
 
+function onboardingPayload() {
+  return {
+    key_name: document.getElementById('docKeyName').value.trim(),
+    relay_url: document.getElementById('docRelayUrl').value.trim(),
+    location: document.getElementById('docLocation').value.trim(),
+    import_password: document.getElementById('docImportPassword').value,
+    network_mode: document.getElementById('docNetworkMode').value || 'auto',
+    preferred_transport: document.getElementById('docTransport').value || 'auto',
+    format: document.getElementById('docFormat').value || 'amuran',
+    comaster_name: document.getElementById('docCoMasterName').value.trim(),
+    comaster_pem: document.getElementById('docCoMasterPem').value.trim(),
+  };
+}
+
+async function saveOnboardingAs() {
+  const payload = onboardingPayload();
+  const res = await fetch('/api/onboarding/save-as', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await res.json();
+  if (d.error) return toast(d.error);
+  if (d.canceled) return toast('Save As canceled');
+  toast(`Saved ${d.path} (${d.format})`);
+}
+
 async function createOnboardingDoc() {
-  const key_name = document.getElementById('docKeyName').value.trim();
-  const relay_url = document.getElementById('docRelayUrl').value.trim();
-  const location = document.getElementById('docLocation').value.trim();
-  const import_password = document.getElementById('docImportPassword').value;
-  const network_mode = document.getElementById('docNetworkMode').value || 'auto';
-  const comaster_name = document.getElementById('docCoMasterName').value.trim();
-  const comaster_pem = document.getElementById('docCoMasterPem').value.trim();
+  const payload = onboardingPayload();
   const res = await fetch('/api/onboarding/create', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key_name, relay_url, location, import_password, network_mode, comaster_name, comaster_pem }),
+    body: JSON.stringify(payload),
   });
   const doc = await res.json();
   if (doc.error) return toast(doc.error);
   const pretty = JSON.stringify(doc, null, 2);
   document.getElementById('docPreview').value = pretty;
+  const ext = (doc.format === 'amuran-onboarding-v3') ? 'veyonauth' : 'amuranauth';
   const blob = new Blob([pretty], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `${doc.key_name}.veyonauth`;
+  a.download = `${doc.key_name}.${ext}`;
   a.click();
-  toast(`Created ${doc.key_name}.veyonauth (${doc.password_protected ? 'Password Protected, ' : ''}${doc.network_mode === 'lan_only' ? 'LAN Only' : 'Any Network'})`);
+  toast(`Created ${doc.key_name}.${ext} (${doc.password_protected ? 'Password Protected, ' : ''}${doc.preferred_transport || 'auto'})`);
+}
+
+async function copyRoomCredentials() {
+  const res = await fetch('/api/room/credentials');
+  const d = await res.json();
+  if (!d.room_id) return toast('Generate or activate a key first');
+  const txt = JSON.stringify({ room_id: d.room_id, room_secret: d.room_secret, relay_url: d.relay_url }, null, 2);
+  await navigator.clipboard.writeText(txt);
+  toast('Copied unique Room ID + Room Secret for Co-Master!');
+}
+
+async function refreshTransportStatus() {
+  try {
+    const res = await fetch('/api/transport/status');
+    const d = await res.json();
+    const tsEl = document.getElementById('tsStatus');
+    tsEl.textContent = d.tailscale_ip ? `Tailscale: ${d.tailscale_ip}` : (d.tailscale_installed ? 'Tailscale: Installed (Signed Out)' : 'Tailscale: Not Installed');
+    tsEl.className = 'badge ' + (d.tailscale_ip ? 'ok' : '');
+    const cfEl = document.getElementById('cfStatus');
+    cfEl.textContent = d.cloudflared_url ? `Cloudflare: ${d.cloudflared_url}` : (d.cloudflared_installed ? 'Cloudflare: Installed (Stopped)' : 'Cloudflare: Not Installed');
+    cfEl.className = 'badge ' + (d.cloudflared_url ? 'ok' : '');
+  } catch (_) {}
+}
+
+async function setupTailscale() {
+  if (!confirm('Grant permission for AMURAN Monitor to install Tailscale (if not already installed), configure firewall ports, and connect this PC for cross-ISP monitoring?')) {
+    return;
+  }
+  toast('Setting up Tailscale (permission granted)...');
+  const res = await fetch('/api/transport/tailscale', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm_permission: true, auto_apply: true }),
+  });
+  const d = await res.json();
+  if (!d.ok) return toast('Tailscale error: ' + (d.error || 'failed'));
+  const linkEl = document.getElementById('tsLoginLink');
+  if (d.needs_auth && d.login_url) {
+    linkEl.innerHTML = `Sign in to Tailscale once, then click Refresh Status: <a href="${d.login_url}" target="_blank" style="color:#34D399;">${d.login_url}</a>`;
+  } else {
+    linkEl.textContent = `Tailscale Relay active: ${d.relay_url || d.ip}`;
+  }
+  if (d.relay_url) {
+    document.getElementById('relayUrlInput').value = d.relay_url;
+    document.getElementById('docRelayUrl').value = d.relay_url;
+    document.getElementById('docTransport').value = 'tailscale';
+  }
+  refreshTransportStatus();
+  refreshStatus();
+}
+
+async function setupCloudflare() {
+  if (!confirm('Grant permission for AMURAN Monitor to install Cloudflare Tunnel CLI (if missing) and open an encrypted HTTPS tunnel for cross-ISP monitoring?')) {
+    return;
+  }
+  toast('Starting Cloudflare Tunnel (permission granted)...');
+  const res = await fetch('/api/transport/cloudflare', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm_permission: true, auto_apply: true }),
+  });
+  const d = await res.json();
+  if (!d.ok) return toast('Cloudflare error: ' + (d.error || 'failed'));
+  if (d.relay_url) {
+    document.getElementById('relayUrlInput').value = d.relay_url;
+    document.getElementById('docRelayUrl').value = d.relay_url;
+    document.getElementById('docTransport').value = 'cloudflare';
+    toast(`Cloudflare Relay ready: ${d.relay_url}`);
+  }
+  refreshTransportStatus();
+  refreshStatus();
 }
 
 async function saveRelay() {
   const relay_url = document.getElementById('relayUrlInput').value.trim();
   const room_id = document.getElementById('roomIdInput').value.trim();
-  await fetch('/api/config/relay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ relay_url, room_id }) });
+  const room_secret = document.getElementById('roomSecretInput').value.trim();
+  await fetch('/api/config/relay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ relay_url, room_id, room_secret }) });
   toast('Updated Relay & Room configuration');
   refreshStatus();
 }
@@ -283,7 +393,7 @@ async function saveBothPrivacy() {
 
 async function importParentOnboarding() {
   const f = document.getElementById('bothDocFile').files[0];
-  if (!f) return toast('Select a .veyonauth file first');
+  if (!f) return toast('Select an .amuranauth or .veyonauth file first');
   const txt = await f.text();
   const pw = document.getElementById('bothDocPw').value || '';
   const res = await fetch('/api/both-import', {

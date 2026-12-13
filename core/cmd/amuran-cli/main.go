@@ -22,8 +22,8 @@ Modules:
   authkeys export <name> <private|public> <out-file>
   authkeys extract <name>                 Extract public key from private key
   authkeys delete <name> [private|public|both]
-  doc create <key-name> <relay-url> <out.veyonauth> [location] [-password pw] [-mode auto|lan_only]
-  doc inspect <file.veyonauth> [-password pw]   Inspect an onboarding document
+  doc create <key-name> <relay-url> <out.amuranauth> [location] [-password pw] [-mode auto|lan_only] [-transport auto|tailscale|cloudflare] [-veyon]
+  doc inspect <file.amuranauth> [-password pw]   Inspect an .amuranauth or .veyonauth document
   feature list                            List all Veyon-compatible Feature UIDs
   power on <mac>                          Send Wake-on-LAN magic packet`)
 }
@@ -118,6 +118,8 @@ func main() {
 		}
 		pw := ""
 		netMode := "auto"
+		transport := "auto"
+		veyonCompat := false
 		var pos []string
 		for i := 3; i < len(os.Args); i++ {
 			switch os.Args[i] {
@@ -131,6 +133,13 @@ func main() {
 					netMode = os.Args[i+1]
 					i++
 				}
+			case "-transport", "--transport":
+				if i+1 < len(os.Args) {
+					transport = os.Args[i+1]
+					i++
+				}
+			case "-veyon", "--veyon":
+				veyonCompat = true
 			default:
 				pos = append(pos, os.Args[i])
 			}
@@ -138,29 +147,41 @@ func main() {
 		switch os.Args[2] {
 		case "create":
 			if len(pos) < 3 {
-				fatalf("usage: doc create <key-name> <relay-url> <out.veyonauth> [location] [-password pw] [-mode auto|lan_only]")
+				fatalf("usage: doc create <key-name> <relay-url> <out.amuranauth> [location] [-password pw] [-mode auto|lan_only] [-transport auto|tailscale|cloudflare] [-veyon]")
 			}
 			loc := "Classroom"
 			if len(pos) >= 4 {
 				loc = pos[3]
 			}
-			doc, err := ks.CreateProtectedOnboardingDocument(pos[0], pos[1], "", 12100, "", loc, netMode, pw)
+			if strings.HasSuffix(strings.ToLower(pos[2]), ".veyonauth") {
+				veyonCompat = true
+			}
+			doc, err := ks.CreateOnboardingDocumentWithOptions(crypto.OnboardingOptions{
+				KeyName:            pos[0],
+				RelayURL:           pos[1],
+				MasterPort:         12100,
+				Location:           loc,
+				NetworkMode:        netMode,
+				PreferredTransport: transport,
+				ImportPassword:     pw,
+				VeyonCompat:        veyonCompat,
+			})
 			must(err)
 			b, err := json.MarshalIndent(doc, "", "  ")
 			must(err)
 			must(os.WriteFile(pos[2], b, 0644))
-			fmt.Printf("Created onboarding document %s (key=%s, mode=%s, protected=%v, relay=%s, fp=%s)\n",
-				pos[2], doc.KeyName, doc.NetworkMode, doc.PasswordProtected, doc.RelayURL, doc.Fingerprint[:16]+"...")
+			fmt.Printf("Created %s onboarding document %s (key=%s, mode=%s, transport=%s, protected=%v, relay=%s, fp=%s)\n",
+				doc.Format, pos[2], doc.KeyName, doc.NetworkMode, doc.PreferredTransport, doc.PasswordProtected, doc.RelayURL, doc.Fingerprint[:16]+"...")
 		case "inspect":
 			if len(pos) < 1 {
-				fatalf("usage: doc inspect <file.veyonauth> [-password pw]")
+				fatalf("usage: doc inspect <file.amuranauth> [-password pw]")
 			}
 			b, err := os.ReadFile(pos[0])
 			must(err)
 			doc, err := crypto.ParseOnboardingDocumentWithPassword(b, pw)
 			must(err)
-			fmt.Printf("Format:      %s\nKey Name:    %s\nFingerprint: %s\nRoom ID:     %s\nMasters:     %d\nNetworkMode: %s\nProtected:   %v\nRelay URL:   %s\nLocation:    %s\nAutoConnect: %v\n",
-				doc.Format, doc.KeyName, doc.Fingerprint, doc.RoomID, len(doc.AuthorizedMasters), doc.NetworkMode, doc.PasswordProtected, doc.RelayURL, doc.Location, doc.AutoConnect)
+			fmt.Printf("Format:      %s\nKey Name:    %s\nFingerprint: %s\nRoom ID:     %s\nRoom Secret: %v\nMasters:     %d\nNetworkMode: %s\nTransport:   %s\nProtected:   %v\nRelay URL:   %s\nLocation:    %s\nAutoConnect: %v\n",
+				doc.Format, doc.KeyName, doc.Fingerprint, doc.RoomID, doc.RoomSecret != "", len(doc.AuthorizedMasters), doc.NetworkMode, doc.PreferredTransport, doc.PasswordProtected, doc.RelayURL, doc.Location, doc.AutoConnect)
 		default:
 			usage()
 			os.Exit(1)

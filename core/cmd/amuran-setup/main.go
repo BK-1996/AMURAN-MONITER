@@ -233,7 +233,7 @@ func registerUninstall(installDir, role string) {
 
 	entries := [][3]string{
 		{"DisplayName", "REG_SZ", displayName},
-		{"DisplayVersion", "REG_SZ", "2.0.0"},
+		{"DisplayVersion", "REG_SZ", "2.2.0"},
 		{"Publisher", "REG_SZ", "BK"},
 		{"InstallLocation", "REG_SZ", installDir},
 		{"DisplayIcon", "REG_SZ", ico},

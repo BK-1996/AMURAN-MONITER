@@ -188,3 +188,52 @@ func TestPasswordProtectionAndProtectedOnboarding(t *testing.T) {
 		t.Fatalf("decrypted doc AdminHashB64 failed VerifyPassword")
 	}
 }
+
+func TestAmuranAuthPrimaryAndRoomAdmission(t *testing.T) {
+	dir := t.TempDir()
+	ks := NewKeyStore(dir)
+	if _, _, err := ks.GenerateKeyPair("amuranlab"); err != nil {
+		t.Fatalf("GenerateKeyPair failed: %v", err)
+	}
+
+	sec1, err := ks.EnsureRoomSecret("amuranlab")
+	if err != nil || len(sec1) < 32 {
+		t.Fatalf("EnsureRoomSecret failed: err=%v len=%d", err, len(sec1))
+	}
+	sec2, err := ks.EnsureRoomSecret("amuranlab")
+	if err != nil || sec1 != sec2 {
+		t.Fatalf("EnsureRoomSecret did not persist consistently: %q vs %q", sec1, sec2)
+	}
+
+	doc, err := ks.CreateOnboardingDocumentWithOptions(OnboardingOptions{
+		KeyName:            "amuranlab",
+		RelayURL:           "ws://100.64.0.10:8443",
+		Location:           "Lab-C",
+		NetworkMode:        "auto",
+		PreferredTransport: "tailscale",
+		ImportPassword:     "AmuranPass!1",
+		VeyonCompat:        false,
+	})
+	if err != nil {
+		t.Fatalf("CreateOnboardingDocumentWithOptions failed: %v", err)
+	}
+	if doc.Format != "amuran-auth-v3" || doc.PreferredTransport != "tailscale" {
+		t.Fatalf("unexpected primary .amuranauth format/transport: %+v", doc)
+	}
+
+	raw, _ := json.Marshal(doc)
+	dec, err := ParseOnboardingDocumentWithPassword(raw, "AmuranPass!1")
+	if err != nil {
+		t.Fatalf("ParseOnboardingDocumentWithPassword(.amuranauth) failed: %v", err)
+	}
+	if dec.RoomSecret != sec1 || dec.PreferredTransport != "tailscale" {
+		t.Fatalf("decrypted .amuranauth missing room_secret or preferred_transport")
+	}
+
+	tagA := ComputeRoomAdmitTag(dec.RoomSecret, dec.RoomID)
+	tagB := ComputeRoomAdmitTag(dec.RoomSecret, dec.RoomID)
+	tagOther := ComputeRoomAdmitTag("other-secret", dec.RoomID)
+	if tagA == "" || tagA != tagB || tagA == tagOther {
+		t.Fatalf("ComputeRoomAdmitTag mismatch: A=%q B=%q other=%q", tagA, tagB, tagOther)
+	}
+}

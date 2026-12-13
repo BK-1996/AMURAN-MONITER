@@ -52,42 +52,61 @@ type AuthorizedMaster struct {
 	Fingerprint  string `json:"fingerprint"`
 }
 
-// OnboardingDocument (.veyonauth) bundles Primary Master + optional Co-Master public keys,
-// network mode ("auto" any-network default or "lan_only"), and admin unlock hash.
+// OnboardingDocument (.amuranauth primary, .veyonauth compatible) bundles Primary Master + optional Co-Master public keys,
+// unique per-room HMAC admission secret, network mode ("auto" default or "lan_only"), and admin unlock hash.
 // When created with an Import Password, EncryptedPayload protects the keys with PBKDF2-SHA256 + AES-256-GCM.
 type OnboardingDocument struct {
-	Version           int                `json:"version"`
-	Format            string             `json:"format"`
-	KeyName           string             `json:"key_name"`
-	Location          string             `json:"location,omitempty"`
-	NetworkMode       string             `json:"network_mode,omitempty"` // "auto" (default: Any Network) | "lan_only"
-	PasswordProtected bool               `json:"password_protected,omitempty"`
-	SaltB64           string             `json:"salt_b64,omitempty"`
-	EncryptedPayload  string             `json:"encrypted_payload,omitempty"`
-	AdminHashB64      string             `json:"admin_hash_b64,omitempty"`
-	PublicKeyPEM      string             `json:"public_key_pem,omitempty"`
-	Fingerprint       string             `json:"fingerprint,omitempty"`
-	RoomID            string             `json:"room_id,omitempty"`
-	RelayToken        string             `json:"relay_token,omitempty"`
-	AuthorizedMasters []AuthorizedMaster `json:"authorized_masters,omitempty"`
-	RelayURL          string             `json:"relay_url,omitempty"`
-	MasterHost        string             `json:"master_host,omitempty"`
-	MasterPort        int                `json:"master_port,omitempty"`
-	TailscaleIP       string             `json:"tailscale_ip,omitempty"`
-	AutoConnect       bool               `json:"auto_connect"`
-	CreatedAt         string             `json:"created_at"`
+	Version            int                `json:"version"`
+	Format             string             `json:"format"` // "amuran-auth-v3" (primary .amuranauth) | "amuran-onboarding-v3" (.veyonauth)
+	KeyName            string             `json:"key_name"`
+	Location           string             `json:"location,omitempty"`
+	NetworkMode        string             `json:"network_mode,omitempty"`        // "auto" (default: Any Network) | "lan_only"
+	PreferredTransport string             `json:"preferred_transport,omitempty"` // "auto" | "tailscale" | "cloudflare"
+	PasswordProtected  bool               `json:"password_protected,omitempty"`
+	SaltB64            string             `json:"salt_b64,omitempty"`
+	EncryptedPayload   string             `json:"encrypted_payload,omitempty"`
+	AdminHashB64       string             `json:"admin_hash_b64,omitempty"`
+	PublicKeyPEM       string             `json:"public_key_pem,omitempty"`
+	Fingerprint        string             `json:"fingerprint,omitempty"`
+	RoomID             string             `json:"room_id,omitempty"`
+	RoomSecret         string             `json:"room_secret,omitempty"`
+	RelayToken         string             `json:"relay_token,omitempty"`
+	AuthorizedMasters  []AuthorizedMaster `json:"authorized_masters,omitempty"`
+	RelayURL           string             `json:"relay_url,omitempty"`
+	MasterHost         string             `json:"master_host,omitempty"`
+	MasterPort         int                `json:"master_port,omitempty"`
+	TailscaleIP        string             `json:"tailscale_ip,omitempty"`
+	AutoConnect        bool               `json:"auto_connect"`
+	CreatedAt          string             `json:"created_at"`
 }
 
 type onboardingSecretPayload struct {
-	PublicKeyPEM      string             `json:"public_key_pem"`
-	Fingerprint       string             `json:"fingerprint"`
-	RoomID            string             `json:"room_id"`
-	AuthorizedMasters []AuthorizedMaster `json:"authorized_masters"`
-	RelayURL          string             `json:"relay_url,omitempty"`
-	MasterHost        string             `json:"master_host,omitempty"`
-	MasterPort        int                `json:"master_port,omitempty"`
-	TailscaleIP       string             `json:"tailscale_ip,omitempty"`
-	AdminHashB64      string             `json:"admin_hash_b64,omitempty"`
+	PublicKeyPEM       string             `json:"public_key_pem"`
+	Fingerprint        string             `json:"fingerprint"`
+	RoomID             string             `json:"room_id"`
+	RoomSecret         string             `json:"room_secret,omitempty"`
+	AuthorizedMasters  []AuthorizedMaster `json:"authorized_masters"`
+	RelayURL           string             `json:"relay_url,omitempty"`
+	MasterHost         string             `json:"master_host,omitempty"`
+	MasterPort         int                `json:"master_port,omitempty"`
+	TailscaleIP        string             `json:"tailscale_ip,omitempty"`
+	PreferredTransport string             `json:"preferred_transport,omitempty"`
+	AdminHashB64       string             `json:"admin_hash_b64,omitempty"`
+}
+
+// OnboardingOptions configures primary .amuranauth or compatible .veyonauth creation.
+type OnboardingOptions struct {
+	KeyName            string
+	RelayURL           string
+	MasterHost         string
+	MasterPort         int
+	TailscaleIP        string
+	Location           string
+	NetworkMode        string
+	PreferredTransport string
+	ImportPassword     string
+	VeyonCompat        bool
+	CoMasters          []AuthorizedMaster
 }
 
 var ErrPasswordRequired = errors.New("import password is required for this onboarding document")
@@ -491,14 +510,62 @@ func (ks *KeyStore) ListKeys() ([]KeyInfo, error) {
 	return out, nil
 }
 
-// CreateOnboardingDocument builds a .veyonauth document.
-// If importPassword != "", the public keys and network info are encrypted with PBKDF2-SHA256 + AES-256-GCM
-// so importing on any student PC requires that password.
+// EnsureRoomSecret returns or generates a unique 256-bit per-key Relay admission secret.
+func (ks *KeyStore) EnsureRoomSecret(keyName string) (string, error) {
+	if keyName == "" {
+		return "", errors.New("key name required")
+	}
+	p := filepath.Join(ks.BaseDir, "private", keyName, "room.secret")
+	if b, err := os.ReadFile(p); err == nil {
+		s := strings.TrimSpace(string(b))
+		if len(s) >= 32 {
+			return s, nil
+		}
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	sec := hex.EncodeToString(raw[:])
+	_ = os.MkdirAll(filepath.Dir(p), 0700)
+	if err := os.WriteFile(p, []byte(sec), 0600); err != nil {
+		return "", err
+	}
+	return sec, nil
+}
+
+// ComputeRoomAdmitTag produces a session-isolated HMAC proof binding a Master/Student to their room without exposing the secret.
+func ComputeRoomAdmitTag(roomSecret, roomID string) string {
+	if roomSecret == "" || roomID == "" {
+		return ""
+	}
+	m := hmac.New(sha256.New, []byte(roomSecret))
+	m.Write([]byte("amuran-room-admit:" + roomID))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// CreateOnboardingDocument builds an onboarding document (.amuranauth / .veyonauth).
 func (ks *KeyStore) CreateOnboardingDocument(keyName, relayURL, masterHost string, masterPort int, tailscaleIP, location string, coMasters ...AuthorizedMaster) (*OnboardingDocument, error) {
 	return ks.CreateProtectedOnboardingDocument(keyName, relayURL, masterHost, masterPort, tailscaleIP, location, "auto", "", coMasters...)
 }
 
 func (ks *KeyStore) CreateProtectedOnboardingDocument(keyName, relayURL, masterHost string, masterPort int, tailscaleIP, location, networkMode, importPassword string, coMasters ...AuthorizedMaster) (*OnboardingDocument, error) {
+	return ks.CreateOnboardingDocumentWithOptions(OnboardingOptions{
+		KeyName:        keyName,
+		RelayURL:       relayURL,
+		MasterHost:     masterHost,
+		MasterPort:     masterPort,
+		TailscaleIP:    tailscaleIP,
+		Location:       location,
+		NetworkMode:    networkMode,
+		ImportPassword: importPassword,
+		CoMasters:      coMasters,
+	})
+}
+
+// CreateOnboardingDocumentWithOptions builds a primary .amuranauth ("amuran-auth-v3") or compatible .veyonauth ("amuran-onboarding-v3") doc.
+func (ks *KeyStore) CreateOnboardingDocumentWithOptions(opts OnboardingOptions) (*OnboardingDocument, error) {
+	keyName := opts.KeyName
 	pub, err := ks.LoadPublicKey(keyName)
 	if err != nil {
 		priv, perr := ks.LoadPrivateKey(keyName)
@@ -512,13 +579,14 @@ func (ks *KeyStore) CreateProtectedOnboardingDocument(keyName, relayURL, masterH
 		return nil, err
 	}
 	fp := PublicKeyFingerprint(pub)
+	roomSecret, _ := ks.EnsureRoomSecret(keyName)
 	masters := []AuthorizedMaster{{
 		KeyName:      keyName,
 		Role:         "primary_master",
 		PublicKeyPEM: string(pubPEM),
 		Fingerprint:  fp,
 	}}
-	for _, cm := range coMasters {
+	for _, cm := range opts.CoMasters {
 		if cm.PublicKeyPEM == "" {
 			continue
 		}
@@ -532,42 +600,54 @@ func (ks *KeyStore) CreateProtectedOnboardingDocument(keyName, relayURL, masterH
 		cm.Fingerprint = PublicKeyFingerprint(cmPub)
 		masters = append(masters, cm)
 	}
+	networkMode := opts.NetworkMode
 	if networkMode == "" {
 		networkMode = "auto"
 	}
-
-	doc := &OnboardingDocument{
-		Version:     3,
-		Format:      "amuran-onboarding-v3",
-		KeyName:     keyName,
-		Location:    location,
-		NetworkMode: networkMode,
-		AutoConnect: true,
-		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
+	prefTrans := opts.PreferredTransport
+	if prefTrans == "" {
+		prefTrans = "auto"
+	}
+	formatName := "amuran-auth-v3"
+	if opts.VeyonCompat {
+		formatName = "amuran-onboarding-v3"
 	}
 
-	if importPassword != "" {
+	doc := &OnboardingDocument{
+		Version:            3,
+		Format:             formatName,
+		KeyName:            keyName,
+		Location:           opts.Location,
+		NetworkMode:        networkMode,
+		PreferredTransport: prefTrans,
+		AutoConnect:        true,
+		CreatedAt:          time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if opts.ImportPassword != "" {
 		salt := make([]byte, 16)
 		if _, err := rand.Read(salt); err != nil {
 			return nil, err
 		}
-		adminHash, err := HashPassword(importPassword)
+		adminHash, err := HashPassword(opts.ImportPassword)
 		if err != nil {
 			return nil, err
 		}
 		secret := onboardingSecretPayload{
-			PublicKeyPEM:      string(pubPEM),
-			Fingerprint:       fp,
-			RoomID:            fp,
-			AuthorizedMasters: masters,
-			RelayURL:          relayURL,
-			MasterHost:        masterHost,
-			MasterPort:        masterPort,
-			TailscaleIP:       tailscaleIP,
-			AdminHashB64:      adminHash,
+			PublicKeyPEM:       string(pubPEM),
+			Fingerprint:        fp,
+			RoomID:             fp,
+			RoomSecret:         roomSecret,
+			AuthorizedMasters:  masters,
+			RelayURL:           opts.RelayURL,
+			MasterHost:         opts.MasterHost,
+			MasterPort:         opts.MasterPort,
+			TailscaleIP:        opts.TailscaleIP,
+			PreferredTransport: prefTrans,
+			AdminHashB64:       adminHash,
 		}
 		rawSecret, _ := json.Marshal(secret)
-		aesKey := pbkdf2SHA256([]byte(importPassword), salt, pbkdf2Iterations, 32)
+		aesKey := pbkdf2SHA256([]byte(opts.ImportPassword), salt, pbkdf2Iterations, 32)
 		block, _ := aes.NewCipher(aesKey)
 		gcm, _ := cipher.NewGCM(block)
 		nonce := make([]byte, gcm.NonceSize())
@@ -584,11 +664,12 @@ func (ks *KeyStore) CreateProtectedOnboardingDocument(keyName, relayURL, masterH
 	doc.PublicKeyPEM = string(pubPEM)
 	doc.Fingerprint = fp
 	doc.RoomID = fp
+	doc.RoomSecret = roomSecret
 	doc.AuthorizedMasters = masters
-	doc.RelayURL = relayURL
-	doc.MasterHost = masterHost
-	doc.MasterPort = masterPort
-	doc.TailscaleIP = tailscaleIP
+	doc.RelayURL = opts.RelayURL
+	doc.MasterHost = opts.MasterHost
+	doc.MasterPort = opts.MasterPort
+	doc.TailscaleIP = opts.TailscaleIP
 	return doc, nil
 }
 
@@ -639,11 +720,15 @@ func ParseOnboardingDocumentWithPassword(data []byte, password string) (*Onboard
 		doc.PublicKeyPEM = sec.PublicKeyPEM
 		doc.Fingerprint = sec.Fingerprint
 		doc.RoomID = sec.RoomID
+		doc.RoomSecret = sec.RoomSecret
 		doc.AuthorizedMasters = sec.AuthorizedMasters
 		doc.RelayURL = sec.RelayURL
 		doc.MasterHost = sec.MasterHost
 		doc.MasterPort = sec.MasterPort
 		doc.TailscaleIP = sec.TailscaleIP
+		if sec.PreferredTransport != "" {
+			doc.PreferredTransport = sec.PreferredTransport
+		}
 		if sec.AdminHashB64 != "" {
 			doc.AdminHashB64 = sec.AdminHashB64
 		}
