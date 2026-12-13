@@ -263,9 +263,11 @@ func createShortcuts(installDir, role string) {
 	uninst := filepath.Join(installDir, "amuran-uninstall.exe")
 
 	guideSrc := filepath.Join(installDir, "docs", "AMURAN-Monitor-Guide.txt")
-	if b, err := os.ReadFile(guideSrc); err == nil {
-		_ = os.WriteFile(filepath.Join(desktop, "AMURAN-Monitor-Guide.txt"), b, 0644)
-		fmt.Println("  [OK] Copied AMURAN-Monitor-Guide.txt to Desktop")
+	if role != "student" {
+		if b, err := os.ReadFile(guideSrc); err == nil {
+			_ = os.WriteFile(filepath.Join(desktop, "AMURAN-Monitor-Guide.txt"), b, 0644)
+			fmt.Println("  [OK] Copied AMURAN-Monitor-Guide.txt to Desktop")
+		}
 	}
 
 	makeLnk := func(lnk, target, iconPath string) {
@@ -281,12 +283,15 @@ func createShortcuts(installDir, role string) {
 
 	if _, err := os.Stat(desktop); err == nil {
 		if role == "student" {
-			makeLnk(filepath.Join(desktop, "AMURAN Student.lnk"), launcher, ico)
+			// Do not clutter Student Desktop with shortcuts; clean up legacy shortcut if upgrading
+			_ = os.Remove(filepath.Join(desktop, "AMURAN Student.lnk"))
+			_ = os.Remove(filepath.Join(desktop, "AMURAN-Monitor-Guide.txt"))
+			fmt.Println("  [OK] Student role: skipped Desktop icon (background startup + Start Menu only)")
 		} else {
 			makeLnk(filepath.Join(desktop, "AMURAN Monitor.lnk"), launcher, ico)
 			makeLnk(filepath.Join(desktop, "AMURAN Configurator.lnk"), configurator, cfgIco)
+			fmt.Println("  [OK] Created Desktop shortcuts (with AMURAN icons)")
 		}
-		fmt.Println("  [OK] Created Desktop shortcuts (with AMURAN icons)")
 	}
 
 	if appData := os.Getenv("APPDATA"); appData != "" {

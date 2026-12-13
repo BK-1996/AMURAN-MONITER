@@ -183,6 +183,9 @@ namespace AmuranDesktop
             Content = shell;
 
             SwitchSection("general");
+            var cfgTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+            cfgTimer.Tick += async (s, e) => await RefreshStatusAsync();
+            cfgTimer.Start();
             Loaded += async (s, e) => await RefreshStatusAsync();
         }
 

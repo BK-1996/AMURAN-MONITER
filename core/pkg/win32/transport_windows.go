@@ -5,12 +5,14 @@ package win32
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -157,23 +159,33 @@ func StartCloudflaredTunnel(exePath string, metricsPort, targetPort int) (string
 		return "", fmt.Errorf("cloudflared.exe not found")
 	}
 	_ = HiddenCmd("taskkill", "/F", "/IM", filepath.Base(exePath)).Run()
-	time.Sleep(250 * time.Millisecond)
+	time.Sleep(300 * time.Millisecond)
 
-	if err := LaunchHiddenDetached(
+	cmd := exec.Command(
 		exePath,
-		"tunnel", "--protocol", "http2", "--edge-ip-version", "4",
+		"tunnel", "--no-autoupdate", "--protocol", "http2", "--edge-ip-version", "4",
 		"--metrics", fmt.Sprintf("127.0.0.1:%d", metricsPort),
 		"--url", fmt.Sprintf("http://127.0.0.1:%d", targetPort),
-	); err != nil {
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000200} // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
 		return "", err
 	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(22 * time.Second)
 	for time.Now().Before(deadline) {
 		if u := GetActiveCloudflaredURL(metricsPort); u != "" {
 			return u, nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case err := <-exited:
+			return "", fmt.Errorf("cloudflared exited early (%v) — network may block Cloudflare Edge; use Tailscale instead", err)
+		case <-time.After(450 * time.Millisecond):
+		}
 	}
-	return "", fmt.Errorf("cloudflared did not reach ready=200 within 20s (your Wi-Fi/firewall may block Cloudflare port 7844; try Tailscale instead)")
+	return "", fmt.Errorf("cloudflared did not reach ready=200 within 22s (your Wi-Fi/firewall may block Cloudflare; try Tailscale instead)")
 }

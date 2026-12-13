@@ -457,26 +457,64 @@ func (ms *masterServer) startDemoLoop() {
 	}()
 }
 
+func localRelayHealthy(port int) bool {
+	cl := &http.Client{Timeout: 400 * time.Millisecond}
+	resp, err := cl.Get(fmt.Sprintf("http://127.0.0.1:%d/health", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var m map[string]interface{}
+	if json.NewDecoder(resp.Body).Decode(&m) != nil {
+		return false
+	}
+	p, _ := m["product"].(string)
+	return p == "AMURAN Monitor Relay"
+}
+
 func (ms *masterServer) startRelayLoop() {
 	go func() {
 		for {
 			ms.mu.RLock()
 			relayURL := ms.cfg.RelayURL
 			masterID := ms.cfg.MasterID
+			customRoom := ms.cfg.RoomID
 			ms.mu.RUnlock()
 			room := ms.effectiveRoomID()
 			roomSec := ms.effectiveRoomSecret()
-			if relayURL == "" {
-				time.Sleep(1 * time.Second)
-				continue
+
+			dialBase := relayURL
+			localOK := localRelayHealthy(8443)
+			if customRoom == "" && localOK {
+				// Primary Master hosts amuran-relay locally on :8443; always bypass hairpinning through Cloudflare/NAT/own Tailscale IP
+				if dialBase == "" || strings.Contains(dialBase, ".trycloudflare.com") {
+					dialBase = "ws://127.0.0.1:8443"
+				} else if tsIP := detectLocalTailscaleIP(); tsIP != "" && strings.Contains(dialBase, tsIP) {
+					dialBase = "ws://127.0.0.1:8443"
+				}
 			}
-			wsURL := strings.TrimRight(relayURL, "/") + "/ws/master?room=" + room + "&id=" + masterID
+			if dialBase == "" {
+				if localOK {
+					dialBase = "ws://127.0.0.1:8443"
+				} else {
+					time.Sleep(1 * time.Second)
+					continue
+				}
+			}
+
+			query := "/ws/master?room=" + room + "&id=" + masterID
 			if roomSec != "" {
-				wsURL += "&admit=" + crypto.ComputeRoomAdmitTag(roomSec, room)
+				query += "&admit=" + crypto.ComputeRoomAdmitTag(roomSec, room)
 			}
-			c, err := ws.Dial(wsURL)
+			wsURL := strings.TrimRight(dialBase, "/") + query
+			c, err := ws.DialTimeout(wsURL, 4*time.Second)
+			if err != nil && customRoom == "" && dialBase != "ws://127.0.0.1:8443" && localRelayHealthy(8443) {
+				// Fallback to local relay on Primary Master so Master stays online even across Wi-Fi switches
+				wsURL = "ws://127.0.0.1:8443" + query
+				c, err = ws.DialTimeout(wsURL, 2*time.Second)
+			}
 			if err != nil {
-				time.Sleep(2 * time.Second)
+				time.Sleep(1500 * time.Millisecond)
 				continue
 			}
 			ms.mu.Lock()
@@ -487,7 +525,7 @@ func (ms *masterServer) startRelayLoop() {
 
 			done := make(chan struct{})
 			go func(conn *ws.Conn) {
-				t := time.NewTicker(10 * time.Second)
+				t := time.NewTicker(5 * time.Second)
 				defer t.Stop()
 				for {
 					select {
@@ -503,7 +541,7 @@ func (ms *masterServer) startRelayLoop() {
 			}(c)
 
 			for {
-				_ = c.SetReadDeadline(time.Now().Add(35 * time.Second))
+				_ = c.SetReadDeadline(time.Now().Add(18 * time.Second))
 				_, msg, err := c.ReadMessage()
 				if err != nil {
 					break

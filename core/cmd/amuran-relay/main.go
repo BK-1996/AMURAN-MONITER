@@ -232,7 +232,7 @@ func main() {
 
 			done := make(chan struct{})
 			go func() {
-				ticker := time.NewTicker(10 * time.Second)
+				ticker := time.NewTicker(6 * time.Second)
 				defer ticker.Stop()
 				for {
 					select {
@@ -255,7 +255,7 @@ func main() {
 			}()
 
 			for {
-				_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+				_ = conn.SetReadDeadline(time.Now().Add(20 * time.Second))
 				_, msg, err := conn.ReadMessage()
 				if err != nil {
 					return

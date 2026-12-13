@@ -408,8 +408,8 @@ namespace AmuranDesktop
             var dlg = new Window
             {
                 Title = title,
-                Width = 480,
-                Height = 230,
+                Width = 490,
+                SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
                 Owner = owner,
                 Background = Theme.Bg,
@@ -420,13 +420,13 @@ namespace AmuranDesktop
             ApplyDarkTitleBar(dlg);
             if (owner != null) dlg.Icon = owner.Icon;
 
-            var root = new StackPanel { Margin = new Thickness(20) };
+            var root = new StackPanel { Margin = new Thickness(22) };
             root.Children.Add(new TextBlock { Text = message, Foreground = Theme.Muted, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) });
             var tb = MakeTextBox("", 420);
             tb.Text = defaultVal ?? "";
             root.Children.Add(tb);
 
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 2) };
             btns.Children.Add(MakeButton(Icons.Close, "Cancel", "normal", (s, e) => { dlg.DialogResult = false; dlg.Close(); }));
             btns.Children.Add(MakeButton(Icons.Check, "Send", "primary", (s, e) =>
             {
@@ -447,14 +447,14 @@ namespace AmuranDesktop
             return result;
         }
 
-        public static bool ShowConfirmDialog(Window owner, string title, string message, string okLabel = "Confirm", bool danger = false)
+        public static bool ShowConfirmDialog(Window owner, string title, string message, string okLabel = "Confirm", bool danger = false, string cancelLabel = "Cancel")
         {
             bool confirmed = false;
             var dlg = new Window
             {
                 Title = title,
-                Width = 490,
-                Height = 230,
+                Width = 520,
+                SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
                 Owner = owner,
                 Background = Theme.Bg,
@@ -465,18 +465,18 @@ namespace AmuranDesktop
             ApplyDarkTitleBar(dlg);
             if (owner != null) dlg.Icon = owner.Icon;
 
-            var root = new StackPanel { Margin = new Thickness(20) };
-            var hdr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var root = new StackPanel { Margin = new Thickness(22) };
+            var hdr = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
             var ic = (FrameworkElement)Icons.Path(Icons.Shield, danger ? Theme.Danger : Theme.Accent, 20);
             ic.Margin = new Thickness(0, 0, 10, 0);
             hdr.Children.Add(ic);
-            hdr.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.Bold, Foreground = danger ? Theme.DangerText : Theme.Text });
+            hdr.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeights.Bold, Foreground = danger ? Theme.DangerText : Theme.Text, VerticalAlignment = VerticalAlignment.Center });
             root.Children.Add(hdr);
 
-            root.Children.Add(new TextBlock { Text = message, Foreground = Theme.Muted, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 18) });
+            root.Children.Add(new TextBlock { Text = message, Foreground = Theme.Text, FontSize = 13, LineHeight = 20, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 18) });
 
-            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            btns.Children.Add(MakeButton(Icons.Close, "Cancel", "normal", (s, e) => { dlg.DialogResult = false; dlg.Close(); }));
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 2) };
+            btns.Children.Add(MakeButton(Icons.Close, cancelLabel, danger ? "normal" : "danger", (s, e) => { dlg.DialogResult = false; dlg.Close(); }));
             btns.Children.Add(MakeButton(Icons.Check, okLabel, danger ? "danger" : "primary", (s, e) => { confirmed = true; dlg.DialogResult = true; dlg.Close(); }));
             root.Children.Add(btns);
             dlg.Content = root;

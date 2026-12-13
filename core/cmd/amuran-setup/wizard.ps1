@@ -383,6 +383,11 @@ $btnNext.Add_Click({
             }
         }
         $pb.Style = 'Blocks'; $pb.Value = 100
+        if ($role -eq "student") {
+            $chkLaunch.Text = "Open Key Import window now (no Desktop shortcut added)"
+        } else {
+            $chkLaunch.Text = "Launch AMURAN Monitor now"
+        }
         $fDesc.Text = "AMURAN Monitor v2.2 has been installed to:`n$dest`n`nInstalled Role: $($role.ToUpper())`nClick Finish to close Setup."
         Show-Step 4
         return

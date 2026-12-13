@@ -477,6 +477,14 @@ namespace AmuranDesktop
                 }
             };
 
+            var stTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            stTimer.Tick += async (s, e) =>
+            {
+                await RefreshStatusAsync();
+                await LoadPendingPermissionsAsync();
+            };
+            stTimer.Start();
+
             Loaded += async (s, e) =>
             {
                 await RefreshStatusAsync();
@@ -701,7 +709,8 @@ namespace AmuranDesktop
                 "Master Permission Required",
                 string.Format("Computer: {0} ({1})\nUser: {2}\nRequested Action: {3}\nReason: {4}\n\nApprove this request?", host, agentId, user, action, reason),
                 "Approve Permission",
-                false
+                false,
+                "Deny Request"
             );
             Task.Run(async () =>
             {

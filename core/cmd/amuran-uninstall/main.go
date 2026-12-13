@@ -163,6 +163,7 @@ func main() {
 
 	// 1. Remove Windows startup Run key and scheduled tasks if present
 	_ = win32.RemoveStartupRunKey("AMURANAgent")
+	_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
 	_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
 	_ = win32.RemoveKeepAliveTask("AMURANMonitorAgent")
 

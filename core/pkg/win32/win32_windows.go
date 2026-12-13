@@ -528,13 +528,20 @@ func HiddenCmd(name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// LaunchHiddenDetached starts an executable detached without a console window or shared process group.
+// LaunchHiddenDetached starts an executable detached without a console window, breaking out of any parent Job tree when permitted.
 func LaunchHiddenDetached(exePath string, args ...string) error {
 	cmd := exec.Command(exePath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x08000000 | 0x00000008 | 0x00000200, // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+		CreationFlags: 0x08000000 | 0x00000008 | 0x00000200 | 0x01000000, // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err == nil {
+		return nil
+	}
+	cmd2 := exec.Command(exePath, args...)
+	cmd2.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags: 0x08000000 | 0x00000008 | 0x00000200, // Fallback if nested Job forbids breakaway
+	}
+	return cmd2.Start()
 }
 
 // IsMutexHeld reports whether another process currently holds the named Windows mutex.
@@ -592,14 +599,16 @@ func RemoveStartupRunKey(name string) error {
 	return nil
 }
 
-// EnableKeepAliveTask registers a per-user 1-minute Windows Task Scheduler recovery job (no UAC required).
+// EnableKeepAliveTask registers per-user Windows logon + 1-minute Task Scheduler recovery jobs (no UAC required).
 func EnableKeepAliveTask(taskName, exePath, args string) error {
 	tr := fmt.Sprintf(`"%s" %s`, exePath, args)
+	_ = HiddenCmd("schtasks", "/create", "/tn", "AMURANStudentLogon", "/sc", "ONLOGON", "/tr", tr, "/f").Run()
 	return HiddenCmd("schtasks", "/create", "/tn", taskName, "/sc", "MINUTE", "/mo", "1", "/tr", tr, "/f").Run()
 }
 
-// RemoveKeepAliveTask deletes a per-user Task Scheduler recovery job if present.
+// RemoveKeepAliveTask deletes per-user Task Scheduler recovery jobs if present.
 func RemoveKeepAliveTask(taskName string) error {
+	_ = HiddenCmd("schtasks", "/delete", "/tn", "AMURANStudentLogon", "/f").Run()
 	return HiddenCmd("schtasks", "/delete", "/tn", taskName, "/f").Run()
 }
 

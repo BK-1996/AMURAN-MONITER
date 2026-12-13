@@ -265,6 +265,8 @@ func (a *agentRuntime) registerStartupIfConfigured() {
 		return
 	}
 	cmdLine := fmt.Sprintf(`"%s" --watchdog --no-prompt`, exe)
+	gCmdLine := fmt.Sprintf(`"%s" --guardian --no-prompt`, exe)
+	_ = win32.EnableStartupRunKey("AMURANAgentGuardian", gCmdLine)
 	if err := win32.EnableStartupRunKey("AMURANAgent", cmdLine); err == nil {
 		_ = win32.EnableKeepAliveTask("AMURANStudentKeepAlive", exe, "--watchdog --no-prompt")
 		a.mu.Lock()
@@ -289,6 +291,7 @@ func (a *agentRuntime) gracefulMasterStop(reason string) {
 		a.mu.Unlock()
 		_ = saveConfig(cfgCopy)
 		_ = win32.RemoveStartupRunKey("AMURANAgent")
+		_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
 		_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
 		if rc != nil {
 			_ = rc.Close()
@@ -590,21 +593,22 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 		lastFrame := time.Time{}
 		lastBeat := time.Time{}
 		lastPing := time.Now()
-		var lastHash uint64
+		lastHash := uint64(0)
 		var lastSentAt time.Time
+		adaptiveLevel := 0
 
 		for {
 			select {
 			case <-stop:
 				return
 			case now := <-ticker.C:
-				if now.Sub(lastPing) >= 10*time.Second {
+				if now.Sub(lastPing) >= 5*time.Second {
 					lastPing = now
 					if err := conn.WritePing(); err != nil {
 						return
 					}
 				}
-				if now.Sub(lastBeat) >= 5*time.Second {
+				if now.Sub(lastBeat) >= 4*time.Second {
 					lastBeat = now
 					b, _ := protocol.MakeEnvelope("heartbeat", a.cfg.AgentID, "", room, a.info(mode))
 					if err := conn.WriteText(b); err != nil {
@@ -630,16 +634,34 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				}
 
 				interval := 2000 * time.Millisecond
-				quality := 65
+				quality := 62
 				maxW := 1280
 				if anyHighFPS {
-					interval = 100 * time.Millisecond
-					quality = 82
-					maxW = 1920
+					if mode == "lan" {
+						switch adaptiveLevel {
+						case 0:
+							interval, quality, maxW = 110*time.Millisecond, 78, 1920
+						case 1:
+							interval, quality, maxW = 180*time.Millisecond, 68, 1440
+						default:
+							interval, quality, maxW = 280*time.Millisecond, 58, 1280
+						}
+					} else {
+						switch adaptiveLevel {
+						case 0:
+							interval, quality, maxW = 180*time.Millisecond, 68, 1440
+						case 1:
+							interval, quality, maxW = 260*time.Millisecond, 62, 1280
+						case 2:
+							interval, quality, maxW = 360*time.Millisecond, 56, 1152
+						default:
+							interval, quality, maxW = 500*time.Millisecond, 50, 960
+						}
+					}
 				}
 				if now.Sub(lastFrame) >= interval {
 					lastFrame = now
-					forceRefresh := now.Sub(lastSentAt) >= 15*time.Second
+					forceRefresh := now.Sub(lastSentAt) >= 12*time.Second
 					jpegBytes, w, h, newHash, changed, err := win32.CaptureScreenJPEGIfChanged(quality, maxW, lastHash, forceRefresh)
 					if err == nil && changed && len(jpegBytes) > 0 {
 						lastHash = newHash
@@ -652,8 +674,19 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 							DataB64:   base64.StdEncoding.EncodeToString(jpegBytes),
 							Timestamp: now.UnixMilli(),
 						})
+						sendT0 := time.Now()
 						for _, s := range targets {
 							a.sendEncrypted(s, "frame", frameJSON)
+						}
+						sendDur := time.Since(sendT0)
+						if sendDur > 160*time.Millisecond || len(jpegBytes) > 150*1024 {
+							if adaptiveLevel < 3 {
+								adaptiveLevel++
+							}
+						} else if sendDur < 65*time.Millisecond && len(jpegBytes) < 95*1024 {
+							if adaptiveLevel > 0 {
+								adaptiveLevel--
+							}
 						}
 					}
 				}
@@ -662,7 +695,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 	}()
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(35 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(16 * time.Second))
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			return
@@ -1432,9 +1465,10 @@ func forwardWorkerArgs(listen string, relay string, location string, role string
 	return args
 }
 
-func runWatchdog(suffix string, workerArgs []string) {
+func runWatchdog(suffix string, workerArgs []string, startGuardian bool) {
 	wMutexName := `Local\AMURANMonitorWatchdog` + suffix
 	aMutexName := `Local\AMURANMonitorAgent` + suffix
+	gMutexName := `Local\AMURANMonitorGuardian` + suffix
 	wh, ok := win32.AcquireSingleInstanceMutex(wMutexName)
 	if !ok {
 		return
@@ -1445,10 +1479,18 @@ func runWatchdog(suffix string, workerArgs []string) {
 	if err != nil {
 		return
 	}
+	gArgs := append([]string{"--guardian", "--no-prompt"}, workerArgs[2:]...)
+	if startGuardian && !win32.IsMutexHeld(gMutexName) {
+		_ = win32.LaunchHiddenDetached(exe, gArgs...)
+	}
+	ticks := 0
 	for {
 		if loadConfig().MasterStopped {
 			log.Printf("[amuran-watchdog] MasterStopped persisted; supervisor exiting.")
 			return
+		}
+		if startGuardian && ticks%10 == 0 && !win32.IsMutexHeld(gMutexName) {
+			_ = win32.LaunchHiddenDetached(exe, gArgs...)
 		}
 		if !win32.IsMutexHeld(aMutexName) {
 			log.Printf("[amuran-watchdog] worker inactive; launching detached student agent worker...")
@@ -1456,9 +1498,49 @@ func runWatchdog(suffix string, workerArgs []string) {
 				log.Printf("[amuran-watchdog] worker spawn failed: %v", err)
 			}
 			time.Sleep(800 * time.Millisecond)
+			ticks++
 			continue
 		}
-		time.Sleep(500 * time.Millisecond)
+		ticks++
+		time.Sleep(600 * time.Millisecond)
+	}
+}
+
+// runGuardian acts as a separate resilient tier that automatically restores Watchdog+Worker within ~10s
+// if a user kills the agent from Task Manager, until Master authorizes Stop.
+func runGuardian(suffix string, workerArgs []string) {
+	gMutexName := `Local\AMURANMonitorGuardian` + suffix
+	wMutexName := `Local\AMURANMonitorWatchdog` + suffix
+	aMutexName := `Local\AMURANMonitorAgent` + suffix
+	gh, ok := win32.AcquireSingleInstanceMutex(gMutexName)
+	if !ok {
+		return
+	}
+	defer win32.ReleaseMutexHandle(gh)
+
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	wArgs := append([]string{"--watchdog", "--no-prompt"}, workerArgs[2:]...)
+	missingFor := 0
+	for {
+		time.Sleep(2 * time.Second)
+		if loadConfig().MasterStopped {
+			log.Printf("[amuran-guardian] MasterStopped persisted; guardian exiting cleanly.")
+			return
+		}
+		if !win32.IsMutexHeld(wMutexName) && !win32.IsMutexHeld(aMutexName) {
+			missingFor += 2
+			if missingFor >= 10 {
+				log.Printf("[amuran-guardian] agent stopped unexpectedly; auto-reopening after 10s...")
+				_ = win32.LaunchHiddenDetached(exe, wArgs...)
+				missingFor = 0
+				time.Sleep(2 * time.Second)
+			}
+		} else {
+			missingFor = 0
+		}
 	}
 }
 
@@ -1488,6 +1570,7 @@ func main() {
 	noPrompt := flag.Bool("no-prompt", false, "Do not open GUI file dialog when unconfigured")
 	background := flag.Bool("background", false, "Launch background resilient watchdog and exit immediately")
 	watchdog := flag.Bool("watchdog", false, "Run supervised background watchdog loop restarting unexpected exits")
+	guardian := flag.Bool("guardian", false, "Run independent 10s recovery tier restarting watchdog/worker if force-killed")
 	worker := flag.Bool("worker", false, "Internal supervised worker mode")
 	noStartup := flag.Bool("no-startup", false, "Do not register Windows HKCU Run startup entry")
 	flag.Parse()
@@ -1667,8 +1750,13 @@ func main() {
 		return
 	}
 
+	if *guardian {
+		runGuardian(suffix, forwardWorkerArgs(*listen, *relayURL, *location, *installRole, *readOnly, *noStartup))
+		return
+	}
+
 	if *watchdog {
-		runWatchdog(suffix, forwardWorkerArgs(*listen, *relayURL, *location, *installRole, *readOnly, *noStartup))
+		runWatchdog(suffix, forwardWorkerArgs(*listen, *relayURL, *location, *installRole, *readOnly, *noStartup), true)
 		return
 	}
 
@@ -1985,12 +2073,12 @@ func main() {
 		}
 	}()
 
-	// Fast network/wake watcher (3s) so switching Wi-Fi/ISP triggers instant reconnect
+	// Fast network/wake watcher (1.5s) so switching Wi-Fi/ISP triggers near-instant reconnect
 	go func() {
 		lip, tip, _ := detectNetwork()
 		prevNet := lip + "|" + tip
 		for {
-			time.Sleep(3 * time.Second)
+			time.Sleep(1500 * time.Millisecond)
 			l2, t2, _ := detectNetwork()
 			curNet := l2 + "|" + t2
 			if curNet != prevNet {
