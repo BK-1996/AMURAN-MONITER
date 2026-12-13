@@ -59,4 +59,9 @@ func IsMutexHeld(name string) bool                           { return false }
 func ReleaseMutexHandle(handle uintptr)                      {}
 func EnableStartupRunKey(name, commandLine string) error     { return nil }
 func RemoveStartupRunKey(name string) error                  { return nil }
+func EnableKeepAliveTask(taskName, exePath, args string) error { return nil }
+func RemoveKeepAliveTask(taskName string) error                { return nil }
+func OpenDesktopAppWindow(urlStr, profileName string, width, height int) error {
+	return exec.Command("xdg-open", urlStr).Start()
+}
 func PromptPassword(title, promptText string) string         { return "" }

@@ -264,6 +264,7 @@ func (a *agentRuntime) registerStartupIfConfigured() {
 	}
 	cmdLine := fmt.Sprintf(`"%s" --watchdog --no-prompt`, exe)
 	if err := win32.EnableStartupRunKey("AMURANAgent", cmdLine); err == nil {
+		_ = win32.EnableKeepAliveTask("AMURANStudentKeepAlive", exe, "--watchdog --no-prompt")
 		a.mu.Lock()
 		a.cfg.StartupEnabled = true
 		cfgCopy := a.cfg
@@ -286,6 +287,7 @@ func (a *agentRuntime) gracefulMasterStop(reason string) {
 		a.mu.Unlock()
 		_ = saveConfig(cfgCopy)
 		_ = win32.RemoveStartupRunKey("AMURANAgent")
+		_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
 		if rc != nil {
 			_ = rc.Close()
 		}
@@ -619,13 +621,13 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 					continue // FAIL-CLOSED or paused in Both mode
 				}
 
-				interval := 2500 * time.Millisecond
-				quality := 42
-				maxW := 960
+				interval := 2000 * time.Millisecond
+				quality := 65
+				maxW := 1280
 				if anyHighFPS {
 					interval = 100 * time.Millisecond
-					quality = 60
-					maxW = 1280
+					quality = 82
+					maxW = 1920
 				}
 				if now.Sub(lastFrame) >= interval {
 					lastFrame = now
@@ -1843,12 +1845,12 @@ func main() {
 		}
 	}()
 
-	// Lightweight network/wake watcher so switching Wi-Fi/ISP triggers instant reconnect
+	// Fast network/wake watcher (3s) so switching Wi-Fi/ISP triggers instant reconnect
 	go func() {
 		lip, tip, _ := detectNetwork()
 		prevNet := lip + "|" + tip
 		for {
-			time.Sleep(10 * time.Second)
+			time.Sleep(3 * time.Second)
 			l2, t2, _ := detectNetwork()
 			curNet := l2 + "|" + t2
 			if curNet != prevNet {
@@ -1883,17 +1885,17 @@ func main() {
 			if rURL == "" || nMode == "lan_only" {
 				select {
 				case <-rt.relayTrig:
-				case <-time.After(3 * time.Second):
+				case <-time.After(2 * time.Second):
 				}
 				continue
 			}
 			wsURL := strings.TrimRight(rURL, "/") + "/ws/agent?room=" + rt.roomID() + "&id=" + aid
 			log.Printf("[amuran-agent] connecting to WAN relay: %s", wsURL)
-			c, err := ws.Dial(wsURL)
+			c, err := ws.DialTimeout(wsURL, 4*time.Second)
 			if err != nil {
 				select {
 				case <-rt.relayTrig:
-				case <-time.After(3 * time.Second):
+				case <-time.After(900 * time.Millisecond):
 				}
 				continue
 			}

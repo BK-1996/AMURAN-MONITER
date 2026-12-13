@@ -161,9 +161,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	// 1. Remove Windows startup Run key and scheduled task if present
+	// 1. Remove Windows startup Run key and scheduled tasks if present
 	_ = win32.RemoveStartupRunKey("AMURANAgent")
-	_ = win32.HiddenCmd("schtasks", "/delete", "/tn", "AMURANMonitorAgent", "/f").Run()
+	_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
+	_ = win32.RemoveKeepAliveTask("AMURANMonitorAgent")
 
 	// 2. Stop running AMURAN processes belonging to this installation (avoid touching other directories during tests)
 	if *agentURL == "http://127.0.0.1:12100" {

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"amuran-monitor/pkg/win32"
 )
 
 func portOpen(addr string) bool {
@@ -103,5 +105,5 @@ func main() {
 		}
 	}
 
-	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", fmt.Sprintf("http://127.0.0.1:%d/configurator.html", masterPort)).Start()
+	_ = win32.OpenDesktopAppWindow(fmt.Sprintf("http://127.0.0.1:%d/configurator.html", masterPort), "configurator", 1180, 800)
 }

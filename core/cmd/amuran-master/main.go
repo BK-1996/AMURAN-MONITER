@@ -532,9 +532,9 @@ func (ms *masterServer) connectLANComputer(comp ComputerEntry) {
 				p = 12100
 			}
 			url := fmt.Sprintf("ws://%s:%d/ws", cur.Host, p)
-			c, err := ws.Dial(url)
+			c, err := ws.DialTimeout(url, 3*time.Second)
 			if err != nil {
-				time.Sleep(2500 * time.Millisecond)
+				time.Sleep(1200 * time.Millisecond)
 				continue
 			}
 

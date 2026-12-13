@@ -1,0 +1,153 @@
+================================================================================
+                        AMURAN MONITOR — USER GUIDE
+           Acting Developer: BK  |  Guide Written by: Antigravity
+================================================================================
+
+Welcome to AMURAN Monitor (v2.0)!
+This guide explains in plain, simple steps how to create your security key,
+connect Student PCs (on the same Wi-Fi OR different ISPs), allow a second
+Master (Co-Master) to monitor the same PC, and keep everything safe.
+
+--------------------------------------------------------------------------------
+WHAT IS IN YOUR INSTALL FOLDER?
+--------------------------------------------------------------------------------
+Running AMURAN-Monitor-Setup.exe opens the graphical Windows Setup Wizard
+where you choose the role of the computer:
+  1. Student PC Only -> Installs ONLY the background Student Agent, Key Import
+                        tool, and Uninstaller (zero Master/Config options).
+  2. Master PC Only  -> Installs AMURAN Monitor (clean Monitoring Console) and
+                        AMURAN Configurator (Keys, Defaults, Relay, .veyonauth).
+  3. Both (Dual-Role)-> Installs Master Console, AMURAN Configurator, AND Student
+                        Agent with local "Student Self-Mode" privacy toggles.
+
+Main Files:
+  AMURAN-Monitor.exe      -> Double-click to open Monitoring Console (or Import UI on Student PC)
+  AMURAN-Configurator.exe -> Supporting app to manage Keys, Defaults, Relay & .veyonauth
+  amuran-uninstall.exe    -> Protected Uninstaller (requires Master permission / password)
+  bin\amuran-master.exe   -> Teacher/Master console engine (Master / Both role)
+  bin\amuran-agent.exe    -> Low-RAM Student PC background app (Student / Both role)
+  bin\amuran-relay.exe    -> Cross-ISP bridge server (Master / Both role)
+  config\install-role.json-> Locked PC role chosen at installation
+  SHA256SUMS.txt          -> Official file fingerprints to verify integrity
+
+--------------------------------------------------------------------------------
+STEP 1: OPEN AMURAN CONFIGURATOR (TEACHER / MASTER PC)
+--------------------------------------------------------------------------------
+1. Double-click "AMURAN Configurator" on your Desktop (or click "AMURAN
+   Configurator" inside AMURAN Monitor).
+2. Configure General Defaults, LAN/Relay settings, and Keys without cluttering
+   the main Monitoring screen.
+
+--------------------------------------------------------------------------------
+STEP 2: GENERATE YOUR SECURITY KEY (OR IMPORT A REAL VEYON KEY)
+--------------------------------------------------------------------------------
+Inside AMURAN Configurator -> "Authentication Keys":
+
+  OPTION A — Create a New Key (Easiest):
+    1. Type a simple name (example: class1) and click "Generate 4096-bit RSA Pair".
+    2. Your key is created and automatically set as Active.
+
+  OPTION B — Use an Existing Veyon Key:
+    * Click "Import Real Veyon Keys (C:\ProgramData\Veyon\keys)" or import any
+      ".pem" key file.
+
+--------------------------------------------------------------------------------
+STEP 3: CREATE THE STUDENT CONNECT FILE (.veyonauth) WITH IMPORT PASSWORD
+--------------------------------------------------------------------------------
+Inside AMURAN Configurator -> "Student Onboarding":
+  1. Key name: leave blank (uses your Active key) or enter "class1".
+  2. Relay URL (for different ISPs): ws://127.0.0.1:8443 for local tests, or
+     your wss://... address running bin\amuran-relay.exe.
+  3. Location: enter a room name (example: Lab-01).
+  4. Import & Uninstall Password (recommended): enter a Master password.
+  5. Default Network Mode: leave on "Any Network" or choose "LAN Only".
+  6. Click "Create & Download .veyonauth".
+
+--------------------------------------------------------------------------------
+STEP 4: AUTOMATED STUDENT PC SETUP (IMPORT KEY ONLY)
+--------------------------------------------------------------------------------
+1. Run AMURAN-Monitor-Setup.exe on the Student PC and choose "Student PC".
+2. Double-click "AMURAN Student" (or copy class1.veyonauth next to the app),
+   pick the .veyonauth file, and enter the Import Password once.
+3. On a Student-Only PC, students ONLY see the Key Import box and connection
+   status—no settings, stop buttons, or privacy overrides exist.
+
+--------------------------------------------------------------------------------
+DUAL-ROLE ("BOTH") MODE — PARENT MASTER PRIVACY TOGGLES
+--------------------------------------------------------------------------------
+If a Master PC was installed with the "Both (Master + Student)" role, a
+"Student Self-Mode" button appears in the top bar (and in AMURAN Configurator):
+  - Enroll under a senior Parent Master with their .veyonauth file
+  - Toggle "Allow Continuous Screen Monitoring" or pause sharing anytime
+  - Toggle "Allow Parent Master Remote Control" vs View-Only
+(These options NEVER appear on a Student-Only installation.)
+
+--------------------------------------------------------------------------------
+NETWORK TOGGLE, STOP AGENT & UNINSTALL PERMISSION GUARD
+--------------------------------------------------------------------------------
+- Any Network vs LAN Only:
+  Select any Student PC(s) on the Monitoring toolbar and click "Any Network"
+  (WAN Relay + LAN + Tailscale) or "LAN Only" to switch connection mode live.
+- Stop Student Agent:
+  Click "Stop Agent" on the toolbar to authorize the Student PC to exit cleanly
+  and remove its automatic Windows startup entry.
+- Protected Uninstaller (amuran-uninstall.exe):
+  Running amuran-uninstall.exe automatically requests live permission from the
+  connected Master Console (popping up Approve/Deny in your Master browser UI),
+  or requires the Master Import/Admin Password if the Master is offline.
+- Optional IT Admin Windows Logon Task & Reboot Recovery:
+  Run docs\Deploy-Student-Service.ps1 as Administrator in a lab to configure
+  Windows Firewall rules and an ONLOGON Task Scheduler recovery job.
+  (Note: A full Windows "Reset this PC - Remove everything" wipes user apps;
+  re-run Deploy-Student-Service.ps1 or your lab provisioning script after a wipe.)
+
+--------------------------------------------------------------------------------
+STEP 5: HOW TWO PEOPLE CAN MONITOR THE SAME PC (PRIMARY MASTER + CO-MASTER)
+--------------------------------------------------------------------------------
+AMURAN Monitor lets TWO (or more) teachers/admins monitor the same Student PC:
+
+  1. The Co-Master opens AMURAN Monitor on their PC, generates their own key
+     (example: comaster), and clicks "Export PEM" on their PUBLIC key.
+  2. The Primary Master goes to "Keys & Onboarding" -> Box 4:
+     - Selects the Co-Master's public ".pem" file (or pastes it).
+     - Clicks "Create & Download .veyonauth".
+     - Imports that ".veyonauth" on the Student PC(s).
+  3. The Co-Master opens "Network & Relay", pastes the Primary Master's
+     "Room ID" (fingerprint shown on Primary Master), and clicks "Save & Connect".
+
+Both Masters now have their OWN encrypted AES-256-GCM session to the Student
+PC and can view/monitor simultaneously!
+
+--------------------------------------------------------------------------------
+HOW SECURITY WORKS (WHY NOBODY ELSE CAN HIJACK OR SPY ON THE PC)
+--------------------------------------------------------------------------------
+1. Only Authorized Keys Work (Fail-Closed):
+   If a Student PC has no authorized Master public key, it refuses ALL screen
+   streams and ALL commands. Nobody on the same Wi-Fi or Relay can connect.
+2. 4096-Bit RSA Identity Check (128-Byte Challenge):
+   Every time a Master connects, the Student sends a fresh 128-byte random
+   challenge. Only the real Master holding the secret private key can sign it.
+   3 failed tries trigger an automatic 60-second lockout.
+3. End-to-End Encryption (ECDH P-256 + AES-256-GCM):
+   Even the Relay server CANNOT see student screens or fake commands. Every
+   screen frame and command is encrypted with a fresh per-session AES-256-GCM
+   key and numbered sequentially so attackers cannot replay old commands.
+4. Anti-Trojan / Anti-Ransomware File Guard:
+   File distribution blocks dangerous executable types (.exe, .bat, .cmd,
+   .ps1, .vbs, .dll, .msi, .scr) and blocks path traversal ("..").
+   You can also run a Student PC in view-only mode:
+     amuran-agent.exe --read-only
+
+--------------------------------------------------------------------------------
+NOTE ON WINDOWS DEFENDER / SMART SCREEN (FOR LAB IT ADMINS)
+--------------------------------------------------------------------------------
+Because newly compiled software does not yet have a paid Microsoft EV
+certificate, Windows Defender may sometimes flag new executables on first run.
+Do NOT turn off Windows Defender. Instead, for your own classroom/lab:
+  - Verify file hashes against SHA256SUMS.txt, AND
+  - Optionally run docs\Sign-AMURAN-LocalCert.ps1 as Administrator to sign
+    the binaries with your own trusted local Authenticode certificate.
+
+--------------------------------------------------------------------------------
+Acting Developer: BK  |  Written by Antigravity
+================================================================================

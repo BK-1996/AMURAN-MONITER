@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"amuran-monitor/pkg/win32"
 )
 
 func portOpen(addr string) bool {
@@ -89,7 +91,7 @@ func readInstallRole(baseDir string) string {
 }
 
 func openBrowser(urlStr string) {
-	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", urlStr).Start()
+	_ = win32.OpenDesktopAppWindow(urlStr, "master", 1360, 860)
 }
 
 func main() {
@@ -116,7 +118,7 @@ func main() {
 				time.Sleep(150 * time.Millisecond)
 			}
 		}
-		openBrowser("http://127.0.0.1:12100/")
+		_ = win32.OpenDesktopAppWindow("http://127.0.0.1:12100/", "student", 580, 520)
 		return
 	}
 

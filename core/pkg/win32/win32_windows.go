@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -259,17 +260,30 @@ func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, forc
 			pix[i+3] = 255
 		}
 	} else {
+		// 2x2 area-averaged downscaling preserves thin 1px font strokes cleanly
 		for y := 0; y < dh; y++ {
 			sy := (y * h) / dh
-			srcRow := sy * w * 4
+			sy2 := sy + 1
+			if sy2 >= h {
+				sy2 = h - 1
+			}
+			r0 := sy * w * 4
+			r1 := sy2 * w * 4
 			dstRow := y * dw * 4
 			for x := 0; x < dw; x++ {
 				sx := (x * w) / dw
-				si := srcRow + sx*4
+				sx2 := sx + 1
+				if sx2 >= w {
+					sx2 = w - 1
+				}
+				i00 := r0 + sx*4
+				i10 := r0 + sx2*4
+				i01 := r1 + sx*4
+				i11 := r1 + sx2*4
 				di := dstRow + x*4
-				pix[di] = raw[si+2]
-				pix[di+1] = raw[si+1]
-				pix[di+2] = raw[si]
+				pix[di] = uint8((int(raw[i00+2]) + int(raw[i10+2]) + int(raw[i01+2]) + int(raw[i11+2]) + 2) >> 2)
+				pix[di+1] = uint8((int(raw[i00+1]) + int(raw[i10+1]) + int(raw[i01+1]) + int(raw[i11+1]) + 2) >> 2)
+				pix[di+2] = uint8((int(raw[i00]) + int(raw[i10]) + int(raw[i01]) + int(raw[i11]) + 2) >> 2)
 				pix[di+3] = 255
 			}
 		}
@@ -534,6 +548,65 @@ func RemoveStartupRunKey(name string) error {
 	_ = HiddenCmd("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`,
 		"/v", name, "/f").Run()
 	return nil
+}
+
+// EnableKeepAliveTask registers a per-user 1-minute Windows Task Scheduler recovery job (no UAC required).
+func EnableKeepAliveTask(taskName, exePath, args string) error {
+	tr := fmt.Sprintf(`"%s" %s`, exePath, args)
+	return HiddenCmd("schtasks", "/create", "/tn", taskName, "/sc", "MINUTE", "/mo", "1", "/tr", tr, "/f").Run()
+}
+
+// RemoveKeepAliveTask deletes a per-user Task Scheduler recovery job if present.
+func RemoveKeepAliveTask(taskName string) error {
+	return HiddenCmd("schtasks", "/delete", "/tn", taskName, "/f").Run()
+}
+
+// OpenDesktopAppWindow launches a standalone native Desktop App window (no browser tabs or URL bar).
+func OpenDesktopAppWindow(urlStr, profileName string, width, height int) error {
+	if width <= 0 {
+		width = 1320
+	}
+	if height <= 0 {
+		height = 840
+	}
+	candidates := []string{
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+	}
+	browserExe := ""
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			browserExe = c
+			break
+		}
+	}
+	if browserExe == "" {
+		if p, err := exec.LookPath("msedge"); err == nil {
+			browserExe = p
+		} else if p, err := exec.LookPath("chrome"); err == nil {
+			browserExe = p
+		}
+	}
+	if browserExe != "" {
+		base := os.Getenv("LOCALAPPDATA")
+		if base == "" {
+			base = os.TempDir()
+		}
+		profileDir := filepath.Join(base, "AMURAN Monitor", "app-profile-"+profileName)
+		_ = os.MkdirAll(profileDir, 0755)
+		args := []string{
+			"--app=" + urlStr,
+			"--user-data-dir=" + profileDir,
+			fmt.Sprintf("--window-size=%d,%d", width, height),
+			"--no-first-run",
+			"--no-default-browser-check",
+			"--disable-features=msEdgeSidebarV2",
+		}
+		return LaunchHiddenDetached(browserExe, args...)
+	}
+	return exec.Command("rundll32", "url.dll,FileProtocolHandler", urlStr).Start()
 }
 
 // PromptPassword displays a masked Windows password prompt dialog and returns the entered text.
