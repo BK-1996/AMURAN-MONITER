@@ -23,6 +23,21 @@ type uninstallAgentConfig struct {
 	MasterStopped     bool                      `json:"master_stopped"`
 }
 
+func readInstalledRole(installDir string) string {
+	p := filepath.Join(installDir, "config", "install-role.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Role string `json:"role"`
+	}
+	if json.Unmarshal(b, &doc) == nil {
+		return strings.ToLower(strings.TrimSpace(doc.Role))
+	}
+	return ""
+}
+
 func defaultAgentConfigPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -152,24 +167,35 @@ func main() {
 		}
 	}
 
-	fmt.Println("  [*] Checking Master permission guard...")
-	if err := verifyMasterPermission(*agentURL, *cfgPath, *password, *quiet); err != nil {
-		fmt.Printf("\n  [BLOCKED] Uninstall refused: %v\n", err)
-		if !*quiet {
-			win32.ShowTextMessage("AMURAN Monitor — Uninstall Blocked", "Master permission is required to uninstall AMURAN Monitor.\n\nDetails: "+err.Error())
+	role := readInstalledRole(installDir)
+	if role == "master" {
+		fmt.Println("  [+] Master Console installation detected; no student permission required.")
+	} else {
+		fmt.Println("  [*] Checking Master permission guard...")
+		if err := verifyMasterPermission(*agentURL, *cfgPath, *password, *quiet); err != nil {
+			fmt.Printf("\n  [BLOCKED] Uninstall refused: %v\n", err)
+			if !*quiet {
+				win32.ShowTextMessage("AMURAN Monitor — Uninstall Blocked", "Master permission is required to uninstall AMURAN Monitor.\n\nDetails: "+err.Error())
+			}
+			os.Exit(2)
 		}
-		os.Exit(2)
 	}
 
-	// 1. Remove Windows startup Run key and scheduled tasks if present
-	_ = win32.RemoveStartupRunKey("AMURANAgent")
-	_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
-	_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
-	_ = win32.RemoveKeepAliveTask("AMURANMonitorAgent")
+	// 1. Remove Windows startup Run key and scheduled tasks if non-master (or full cleanup if present)
+	if role != "master" {
+		_ = win32.RemoveStartupRunKey("AMURANAgent")
+		_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
+		_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
+		_ = win32.RemoveKeepAliveTask("AMURANMonitorAgent")
+	}
 
 	// 2. Stop running AMURAN processes belonging to this installation (avoid touching other directories during tests)
 	if *agentURL == "http://127.0.0.1:12100" {
-		for _, proc := range []string{"amuran-master.exe", "amuran-agent.exe", "amuran-relay.exe", "AMURAN-Monitor.exe", "AMURAN-Configurator.exe"} {
+		procs := []string{"amuran-master.exe", "amuran-relay.exe", "AMURAN-Monitor.exe", "AMURAN-Configurator.exe"}
+		if role != "master" {
+			procs = append(procs, "amuran-agent.exe")
+		}
+		for _, proc := range procs {
 			_ = win32.HiddenCmd("taskkill", "/F", "/IM", proc).Run()
 		}
 	} else {
@@ -180,7 +206,9 @@ func main() {
 		_ = win32.HiddenCmd("powershell", "-NoProfile", "-Command", stopLocalPS).Run()
 		time.Sleep(250 * time.Millisecond)
 	}
-	_ = os.Remove(*cfgPath)
+	if role != "master" {
+		_ = os.Remove(*cfgPath)
+	}
 	fmt.Println("  [-] Stopped background AMURAN services & removed startup registration")
 
 	// 3. Remove Desktop & Start Menu shortcuts
