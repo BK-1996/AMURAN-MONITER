@@ -41,6 +41,9 @@ func TestAcquireSingleInstanceMutex(t *testing.T) {
 	if !ok || h == 0 {
 		t.Fatalf("expected initial mutex acquisition to succeed")
 	}
+	if !IsMutexHeld(name) {
+		t.Fatalf("expected IsMutexHeld=true while mutex is open")
+	}
 	defer ReleaseMutexHandle(h)
 
 	if h2, ok2 := AcquireSingleInstanceMutex(name); ok2 || h2 != 0 {

@@ -165,13 +165,18 @@ func main() {
 	_ = win32.RemoveStartupRunKey("AMURANAgent")
 	_ = win32.HiddenCmd("schtasks", "/delete", "/tn", "AMURANMonitorAgent", "/f").Run()
 
-	// 2. Stop running AMURAN processes (skip global taskkill during sandboxed custom-port tests)
+	// 2. Stop running AMURAN processes belonging to this installation (avoid touching other directories during tests)
 	if *agentURL == "http://127.0.0.1:12100" {
 		for _, proc := range []string{"amuran-master.exe", "amuran-agent.exe", "amuran-relay.exe", "AMURAN-Monitor.exe", "AMURAN-Configurator.exe"} {
 			_ = win32.HiddenCmd("taskkill", "/F", "/IM", proc).Run()
 		}
 	} else {
-		time.Sleep(450 * time.Millisecond)
+		time.Sleep(700 * time.Millisecond)
+		escapedDir := strings.ReplaceAll(installDir, "'", "''")
+		stopLocalPS := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('%s', [System.StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne %d } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+			escapedDir, os.Getpid())
+		_ = win32.HiddenCmd("powershell", "-NoProfile", "-Command", stopLocalPS).Run()
+		time.Sleep(250 * time.Millisecond)
 	}
 	_ = os.Remove(*cfgPath)
 	fmt.Println("  [-] Stopped background AMURAN services & removed startup registration")

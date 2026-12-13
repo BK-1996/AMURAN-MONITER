@@ -16,7 +16,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"runtime"
@@ -1376,6 +1375,7 @@ func forwardWorkerArgs(listen string, relay string, location string, role string
 
 func runWatchdog(suffix string, workerArgs []string) {
 	wMutexName := `Local\AMURANMonitorWatchdog` + suffix
+	aMutexName := `Local\AMURANMonitorAgent` + suffix
 	wh, ok := win32.AcquireSingleInstanceMutex(wMutexName)
 	if !ok {
 		return
@@ -1387,27 +1387,19 @@ func runWatchdog(suffix string, workerArgs []string) {
 		return
 	}
 	for {
-		cfg := loadConfig()
-		if cfg.MasterStopped {
-			log.Printf("[amuran-watchdog] MasterStopped is set; exiting supervisor cleanly.")
-			return
-		}
-		cmd := win32.HiddenCmd(exe, workerArgs...)
-		if err := cmd.Start(); err != nil {
-			time.Sleep(2 * time.Second)
-			continue
-		}
-		waitErr := cmd.Wait()
-		if exitErr, ok := waitErr.(*exec.ExitError); ok && exitErr.ExitCode() == exitCodeMasterStopped {
-			log.Printf("[amuran-watchdog] worker stopped by Master authorization; supervisor exiting.")
-			return
-		}
 		if loadConfig().MasterStopped {
 			log.Printf("[amuran-watchdog] MasterStopped persisted; supervisor exiting.")
 			return
 		}
-		log.Printf("[amuran-watchdog] worker ended unexpectedly (%v); restarting in 2s...", waitErr)
-		time.Sleep(2 * time.Second)
+		if !win32.IsMutexHeld(aMutexName) {
+			log.Printf("[amuran-watchdog] worker inactive; launching detached student agent worker...")
+			if err := win32.LaunchHiddenDetached(exe, workerArgs...); err != nil {
+				log.Printf("[amuran-watchdog] worker spawn failed: %v", err)
+			}
+			time.Sleep(800 * time.Millisecond)
+			continue
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 
@@ -1613,6 +1605,32 @@ func main() {
 
 	if hasKeys && !rt.cfg.MasterStopped {
 		rt.registerStartupIfConfigured()
+	}
+
+	// Mutual peer supervision: keep detached watchdog alive so Task Manager single-kill cannot drop monitoring unless Master authorizes Stop.
+	if !rt.noStartup {
+		go func() {
+			wMutexName := `Local\AMURANMonitorWatchdog` + suffix
+			exe, err := os.Executable()
+			if err != nil {
+				return
+			}
+			wArgs := append([]string{"--watchdog", "--no-prompt"}, forwardWorkerArgs(*listen, *relayURL, *location, *installRole, *readOnly, *noStartup)[2:]...)
+			for {
+				time.Sleep(2 * time.Second)
+				rt.mu.RLock()
+				stopped := rt.cfg.MasterStopped
+				authed := len(rt.authKeys) > 0
+				rt.mu.RUnlock()
+				if stopped {
+					return
+				}
+				if authed && !win32.IsMutexHeld(wMutexName) {
+					_ = win32.LaunchHiddenDetached(exe, wArgs...)
+					time.Sleep(2 * time.Second)
+				}
+			}
+		}()
 	}
 
 	if !hasKeys {

@@ -23,6 +23,7 @@ var (
 	comdlg32 = syscall.NewLazyDLL("comdlg32.dll")
 
 	procCreateMutexW           = kernel32.NewProc("CreateMutexW")
+	procOpenMutexW             = kernel32.NewProc("OpenMutexW")
 	procCloseHandle            = kernel32.NewProc("CloseHandle")
 	procSetProcessDPIAware     = user32.NewProc("SetProcessDPIAware")
 	procGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
@@ -471,13 +472,27 @@ func HiddenCmd(name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// LaunchHiddenDetached starts an executable detached without a console window.
+// LaunchHiddenDetached starts an executable detached without a console window or shared process group.
 func LaunchHiddenDetached(exePath string, args ...string) error {
 	cmd := exec.Command(exePath, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x08000000 | 0x00000008, // CREATE_NO_WINDOW | DETACHED_PROCESS
+		CreationFlags: 0x08000000 | 0x00000008 | 0x00000200, // CREATE_NO_WINDOW | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 	}
 	return cmd.Start()
+}
+
+// IsMutexHeld reports whether another process currently holds the named Windows mutex.
+func IsMutexHeld(name string) bool {
+	ptr, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return false
+	}
+	h, _, _ := procOpenMutexW.Call(0x00100000, 0, uintptr(unsafe.Pointer(ptr))) // SYNCHRONIZE
+	if h == 0 {
+		return false
+	}
+	_, _, _ = procCloseHandle.Call(h)
+	return true
 }
 
 // AcquireSingleInstanceMutex creates a named Windows mutex to prevent duplicate agent processes.

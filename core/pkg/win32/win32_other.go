@@ -55,6 +55,7 @@ func LaunchHiddenDetached(exePath string, args ...string) error {
 	return exec.Command(exePath, args...).Start()
 }
 func AcquireSingleInstanceMutex(name string) (uintptr, bool) { return 1, true }
+func IsMutexHeld(name string) bool                           { return false }
 func ReleaseMutexHandle(handle uintptr)                      {}
 func EnableStartupRunKey(name, commandLine string) error     { return nil }
 func RemoveStartupRunKey(name string) error                  { return nil }

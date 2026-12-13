@@ -71,8 +71,10 @@ type masterServer struct {
 	lastSeenAt  map[string]time.Time
 	lastAuthReq map[string]time.Time
 	frames      map[string]*protocol.ScreenFrame
-	lanConns    map[string]*ws.Conn
-	agentSess   map[string]*agentSession
+	lanConns     map[string]*ws.Conn
+	lanWanted    map[string]ComputerEntry
+	lanLoops     map[string]bool
+	agentSess    map[string]*agentSession
 	pendingECDH  map[string]pendingMasterECDH
 	permRequests map[string]protocol.PermissionRequest
 	relayConn    *ws.Conn
@@ -92,8 +94,10 @@ func newMasterServer(ks *crypto.KeyStore, cfgPath string) *masterServer {
 		lastSeenAt:  make(map[string]time.Time),
 		lastAuthReq: make(map[string]time.Time),
 		frames:      make(map[string]*protocol.ScreenFrame),
-		lanConns:    make(map[string]*ws.Conn),
-		agentSess:   make(map[string]*agentSession),
+		lanConns:     make(map[string]*ws.Conn),
+		lanWanted:    make(map[string]ComputerEntry),
+		lanLoops:     make(map[string]bool),
+		agentSess:    make(map[string]*agentSession),
 		pendingECDH:  make(map[string]pendingMasterECDH),
 		permRequests: make(map[string]protocol.PermissionRequest),
 		uiConns:      make(map[*ws.Conn]bool),
@@ -497,36 +501,70 @@ func (ms *masterServer) startRelayLoop() {
 }
 
 func (ms *masterServer) connectLANComputer(comp ComputerEntry) {
-	go func() {
-		port := comp.Port
-		if port == 0 {
-			port = 12100
-		}
-		url := fmt.Sprintf("ws://%s:%d/ws", comp.Host, port)
-		c, err := ws.Dial(url)
-		if err != nil {
-			return
-		}
-		ms.mu.Lock()
-		ms.lanConns[comp.ID] = c
+	port := comp.Port
+	if port == 0 {
+		port = 12100
+	}
+	ms.mu.Lock()
+	ms.lanWanted[comp.ID] = comp
+	if ms.lanLoops[comp.ID] {
 		ms.mu.Unlock()
+		return
+	}
+	ms.lanLoops[comp.ID] = true
+	ms.mu.Unlock()
+
+	go func() {
 		defer func() {
 			ms.mu.Lock()
-			delete(ms.lanConns, comp.ID)
+			delete(ms.lanLoops, comp.ID)
 			ms.mu.Unlock()
-			_ = c.Close()
 		}()
-
-		req, _ := protocol.MakeEnvelope("auth_request", ms.cfg.MasterID, comp.ID, "", nil)
-		_ = c.WriteText(req)
-
 		for {
-			_ = c.SetReadDeadline(time.Now().Add(35 * time.Second))
-			_, msg, err := c.ReadMessage()
-			if err != nil {
+			ms.mu.RLock()
+			cur, wanted := ms.lanWanted[comp.ID]
+			ms.mu.RUnlock()
+			if !wanted {
 				return
 			}
-			ms.handleIncomingEnvelope(c, msg)
+			p := cur.Port
+			if p == 0 {
+				p = 12100
+			}
+			url := fmt.Sprintf("ws://%s:%d/ws", cur.Host, p)
+			c, err := ws.Dial(url)
+			if err != nil {
+				time.Sleep(2500 * time.Millisecond)
+				continue
+			}
+
+			ms.mu.Lock()
+			ms.lanConns[comp.ID] = c
+			ms.mu.Unlock()
+
+			req, _ := protocol.MakeEnvelope("auth_request", ms.cfg.MasterID, comp.ID, "", nil)
+			_ = c.WriteText(req)
+
+			for {
+				_ = c.SetReadDeadline(time.Now().Add(35 * time.Second))
+				_, msg, err := c.ReadMessage()
+				if err != nil {
+					break
+				}
+				ms.handleIncomingEnvelope(c, msg)
+			}
+
+			ms.mu.Lock()
+			delete(ms.lanConns, comp.ID)
+			delete(ms.agentSess, comp.ID)
+			if a, ok := ms.agents[comp.ID]; ok {
+				a.Online = false
+				ms.broadcastUI("agent_update", *a)
+			}
+			ms.mu.Unlock()
+			_ = c.Close()
+
+			time.Sleep(2 * time.Second)
 		}
 	}()
 }
@@ -727,27 +765,31 @@ func main() {
 
 	mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		ms.mu.RLock()
-		defer ms.mu.RUnlock()
+		cfgCopy := ms.cfg
+		relayConn := (ms.relayConn != nil)
+		sessCount := len(ms.agentSess)
+		ms.mu.RUnlock()
+
 		_, realVeyonErr := os.Stat(crypto.RealVeyonSystemKeyDir())
 		writeJSON(w, 200, map[string]interface{}{
 			"product":              "AMURAN Monitor",
 			"version":              "2.0.0",
 			"developer":            "BK",
 			"install_role":         ms.installRole,
-			"default_agent_port":   ms.cfg.DefaultAgentPort,
-			"default_location":     ms.cfg.DefaultLocation,
-			"default_network_mode": ms.cfg.DefaultNetworkMode,
-			"master_id":            ms.cfg.MasterID,
-			"active_key":          ms.cfg.ActiveKey,
-			"active_fingerprint":  ms.activeFingerprint(),
-			"room_id":             ms.effectiveRoomID(),
-			"relay_url":           ms.cfg.RelayURL,
-			"relay_connected":     ms.relayConn != nil,
-			"tailscale_ip":        detectLocalTailscaleIP(),
-			"keystore_dir":        ks.BaseDir,
-			"real_veyon_keys_dir": crypto.RealVeyonSystemKeyDir(),
-			"real_veyon_detected": realVeyonErr == nil,
-			"e2ee_sessions":       len(ms.agentSess),
+			"default_agent_port":   cfgCopy.DefaultAgentPort,
+			"default_location":     cfgCopy.DefaultLocation,
+			"default_network_mode": cfgCopy.DefaultNetworkMode,
+			"master_id":            cfgCopy.MasterID,
+			"active_key":           cfgCopy.ActiveKey,
+			"active_fingerprint":   ms.activeFingerprint(),
+			"room_id":              ms.effectiveRoomID(),
+			"relay_url":            cfgCopy.RelayURL,
+			"relay_connected":      relayConn,
+			"tailscale_ip":         detectLocalTailscaleIP(),
+			"keystore_dir":         ks.BaseDir,
+			"real_veyon_keys_dir":  crypto.RealVeyonSystemKeyDir(),
+			"real_veyon_detected":  realVeyonErr == nil,
+			"e2ee_sessions":        sessCount,
 		})
 	})
 
@@ -1003,19 +1045,21 @@ func main() {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
+		activeFP := ms.activeFingerprint()
 		ms.mu.Lock()
 		if body.RelayURL != "" {
 			ms.cfg.RelayURL = body.RelayURL
 		}
-		if body.RoomID == ms.activeFingerprint() {
+		if body.RoomID == activeFP {
 			ms.cfg.RoomID = ""
 		} else {
 			ms.cfg.RoomID = body.RoomID
 		}
+		relayOut := ms.cfg.RelayURL
 		ms.mu.Unlock()
 		ms.saveConfig()
 		ms.restartRelay()
-		writeJSON(w, 200, map[string]string{"relay_url": ms.cfg.RelayURL, "room_id": ms.effectiveRoomID()})
+		writeJSON(w, 200, map[string]string{"relay_url": relayOut, "room_id": ms.effectiveRoomID()})
 	})
 
 	mux.HandleFunc("/api/config/defaults", func(w http.ResponseWriter, r *http.Request) {
@@ -1157,7 +1201,17 @@ func main() {
 				c.Port = 12100
 			}
 			ms.mu.Lock()
-			ms.cfg.Computers = append(ms.cfg.Computers, c)
+			replaced := false
+			for i, existing := range ms.cfg.Computers {
+				if existing.ID == c.ID || (existing.Host == c.Host && existing.Port == c.Port) {
+					ms.cfg.Computers[i] = c
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				ms.cfg.Computers = append(ms.cfg.Computers, c)
+			}
 			ms.mu.Unlock()
 			ms.saveConfig()
 			ms.connectLANComputer(c)
@@ -1165,6 +1219,11 @@ func main() {
 		case "DELETE":
 			id := r.URL.Query().Get("id")
 			ms.mu.Lock()
+			delete(ms.lanWanted, id)
+			if conn := ms.lanConns[id]; conn != nil {
+				_ = conn.Close()
+				delete(ms.lanConns, id)
+			}
 			delete(ms.agents, id)
 			delete(ms.frames, id)
 			delete(ms.agentSess, id)
