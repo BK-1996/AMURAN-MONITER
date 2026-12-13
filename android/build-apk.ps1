@@ -4,12 +4,12 @@ Write-Host '================================================================' -F
 Write-Host '  AMURAN Monitor v3.1 - Android APK Build Helper (By BK)' -ForegroundColor Green
 Write-Host '================================================================' -ForegroundColor Green
 
-$sdkCandidates = @(
+$sdkCandidates = @(@(
     $env:ANDROID_HOME,
     $env:ANDROID_SDK_ROOT,
     "$env:LOCALAPPDATA\Android\Sdk",
     'C:\Android\Sdk'
-) | Where-Object { $_ -and (Test-Path $_) }
+) | Where-Object { $_ -and (Test-Path $_) })
 
 if (-not $sdkCandidates) {
     Write-Host 'Android SDK was not detected on this PC.' -ForegroundColor Yellow

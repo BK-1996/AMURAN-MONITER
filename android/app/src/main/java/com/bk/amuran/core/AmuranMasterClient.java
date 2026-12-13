@@ -106,6 +106,10 @@ public final class AmuranMasterClient {
     public synchronized void setIdentity(AmuranCrypto.MasterBundle bundle) throws Exception {
         this.identity = bundle;
         this.rsaPriv = AmuranCrypto.parsePrivateKeyPem(bundle.privateKeyPem);
+        if (bundle.publicKeyPem == null || bundle.publicKeyPem.isEmpty()) {
+            PublicKey pub = AmuranCrypto.derivePublicFromPrivate(this.rsaPriv);
+            bundle.publicKeyPem = AmuranCrypto.encodePublicKeyPem(pub);
+        }
         if (bundle.fingerprint == null || bundle.fingerprint.isEmpty()) {
             PublicKey pub = AmuranCrypto.parsePublicKeyPem(bundle.publicKeyPem);
             bundle.fingerprint = AmuranCrypto.publicKeyFingerprint(pub);
