@@ -576,6 +576,31 @@ func scanLANAgents() []map[string]interface{} {
 	defer pc.Close()
 	bcast, _ := net.ResolveUDPAddr("udp4", "255.255.255.255:12101")
 	_, _ = pc.WriteTo([]byte("AMURAN_DISCOVER"), bcast)
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := iface.Addrs()
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || len(ipNet.Mask) != 4 {
+					continue
+				}
+				bIP := make(net.IP, 4)
+				for i := 0; i < 4; i++ {
+					bIP[i] = ip4[i] | ^ipNet.Mask[i]
+				}
+				if dst, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:12101", bIP.String())); err == nil {
+					_, _ = pc.WriteTo([]byte("AMURAN_DISCOVER"), dst)
+				}
+			}
+		}
+	}
 	_ = pc.SetReadDeadline(time.Now().Add(1100 * time.Millisecond))
 
 	var found []map[string]interface{}
@@ -982,7 +1007,11 @@ func main() {
 		if body.RelayURL != "" {
 			ms.cfg.RelayURL = body.RelayURL
 		}
-		ms.cfg.RoomID = body.RoomID
+		if body.RoomID == ms.activeFingerprint() {
+			ms.cfg.RoomID = ""
+		} else {
+			ms.cfg.RoomID = body.RoomID
+		}
 		ms.mu.Unlock()
 		ms.saveConfig()
 		ms.restartRelay()

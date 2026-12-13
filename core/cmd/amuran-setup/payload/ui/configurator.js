@@ -50,7 +50,9 @@ async function refreshStatus() {
   }
   if (!document.getElementById('relayUrlInput').value) document.getElementById('relayUrlInput').value = data.relay_url || '';
   if (!document.getElementById('docRelayUrl').value) document.getElementById('docRelayUrl').value = data.relay_url || '';
-  if (!document.getElementById('roomIdInput').value && data.room_id) document.getElementById('roomIdInput').value = data.room_id;
+  if (data.room_id && data.active_fingerprint && data.room_id !== data.active_fingerprint) {
+    document.getElementById('roomIdInput').value = data.room_id;
+  }
 }
 
 async function saveDefaults() {
