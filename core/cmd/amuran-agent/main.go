@@ -619,7 +619,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 	// Per-session E2EE screen streaming, dirty-frame skip, ping keepalive & heartbeat loop
 	go func() {
 		defer func() { _ = recover() }()
-		ticker := time.NewTicker(35 * time.Millisecond)
+		ticker := time.NewTicker(25 * time.Millisecond)
 		defer ticker.Stop()
 		lastFrame := time.Time{}
 		lastBeat := time.Time{}
@@ -665,29 +665,29 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 					continue // FAIL-CLOSED or paused in Both mode
 				}
 
-				interval := 700 * time.Millisecond
-				quality := 58
-				maxW := 960
+				interval := 500 * time.Millisecond
+				quality := 52
+				maxW := 720
 				if anyHighFPS {
 					if mode == "lan" {
 						switch adaptiveLevel {
 						case 0:
-							interval, quality, maxW = 60*time.Millisecond, 74, 1440
+							interval, quality, maxW = 33*time.Millisecond, 62, 1280
 						case 1:
-							interval, quality, maxW = 100*time.Millisecond, 64, 1280
+							interval, quality, maxW = 45*time.Millisecond, 56, 1152
 						default:
-							interval, quality, maxW = 160*time.Millisecond, 56, 1024
+							interval, quality, maxW = 70*time.Millisecond, 50, 960
 						}
 					} else {
 						switch adaptiveLevel {
 						case 0:
-							interval, quality, maxW = 85*time.Millisecond, 68, 1280
+							interval, quality, maxW = 45*time.Millisecond, 58, 1024
 						case 1:
-							interval, quality, maxW = 130*time.Millisecond, 60, 1152
+							interval, quality, maxW = 65*time.Millisecond, 52, 960
 						case 2:
-							interval, quality, maxW = 200*time.Millisecond, 54, 960
+							interval, quality, maxW = 100*time.Millisecond, 46, 800
 						default:
-							interval, quality, maxW = 320*time.Millisecond, 46, 800
+							interval, quality, maxW = 160*time.Millisecond, 42, 720
 						}
 					}
 				}

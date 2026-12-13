@@ -153,7 +153,7 @@ namespace AmuranDesktop
 
         public void SetFrame(BitmapImage img)
         {
-            if (img != null) _screenImg.Source = img;
+            _screenImg.Source = img;
         }
 
         private bool CanSendInput() { return _controlMode && !_inputPaused; }
@@ -807,7 +807,7 @@ namespace AmuranDesktop
                                 } while (!res.EndOfMessage);
                                 if (res.MessageType == WebSocketMessageType.Close) break;
                                 string txt = Encoding.UTF8.GetString(ms.ToArray());
-                                Dispatcher.BeginInvoke(new Action(() => HandleWsEnvelope(txt)));
+                                HandleWsBackground(txt);
                             }
                         }
                     }
@@ -818,7 +818,7 @@ namespace AmuranDesktop
             });
         }
 
-        private void HandleWsEnvelope(string raw)
+        private void HandleWsBackground(string raw)
         {
             try
             {
@@ -828,6 +828,34 @@ namespace AmuranDesktop
                 var payload = env.ContainsKey("payload") ? env["payload"] as Dictionary<string, object> : null;
                 if (payload == null && typ != "relay_status") return;
 
+                if (typ == "frame" && payload != null)
+                {
+                    string aid = ApiClient.Str(payload, "agent_id");
+                    string b64 = ApiClient.Str(payload, "data_b64");
+                    if (string.IsNullOrEmpty(b64)) return;
+                    // Decode and Freeze JPEG on background thread so WPF UI thread stays 30fps smooth
+                    var bmp = NativeUI.DecodeJpegBytes(Convert.FromBase64String(b64));
+                    if (bmp == null) return;
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        Dictionary<string, object> ag;
+                        if (_agents.TryGetValue(aid, out ag) && ApiClient.Bool(ag, "monitoring_paused", false)) return;
+                        _frames[aid] = bmp;
+                        UpdateCardImage(aid, bmp);
+                        if (_remoteWin != null && _remoteWin.AgentId == aid) _remoteWin.SetFrame(bmp);
+                    }));
+                    return;
+                }
+
+                Dispatcher.BeginInvoke(new Action(() => HandleWsUiEnvelope(typ, payload)));
+            }
+            catch { }
+        }
+
+        private void HandleWsUiEnvelope(string typ, Dictionary<string, object> payload)
+        {
+            try
+            {
                 if (typ == "agent_update" && payload != null)
                 {
                     string id = ApiClient.Str(payload, "id");
@@ -840,23 +868,6 @@ namespace AmuranDesktop
                             if (_remoteWin != null && _remoteWin.AgentId == id) _remoteWin.SetFrame(null);
                         }
                         RenderGrid();
-                    }
-                }
-                else if (typ == "frame" && payload != null)
-                {
-                    string aid = ApiClient.Str(payload, "agent_id");
-                    Dictionary<string, object> ag;
-                    if (_agents.TryGetValue(aid, out ag) && ApiClient.Bool(ag, "monitoring_paused", false)) return;
-                    string b64 = ApiClient.Str(payload, "data_b64");
-                    if (!string.IsNullOrEmpty(b64))
-                    {
-                        var bmp = NativeUI.DecodeJpegBytes(Convert.FromBase64String(b64));
-                        if (bmp != null)
-                        {
-                            _frames[aid] = bmp;
-                            UpdateCardImage(aid, bmp);
-                            if (_remoteWin != null && _remoteWin.AgentId == aid) _remoteWin.SetFrame(bmp);
-                        }
                     }
                 }
                 else if (typ == "screenshot" && payload != null)

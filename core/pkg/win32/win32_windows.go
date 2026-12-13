@@ -34,6 +34,8 @@ var (
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
 	procSelectObject           = gdi32.NewProc("SelectObject")
 	procBitBlt                 = gdi32.NewProc("BitBlt")
+	procStretchBlt             = gdi32.NewProc("StretchBlt")
+	procSetStretchBltMode      = gdi32.NewProc("SetStretchBltMode")
 	procDeleteObject           = gdi32.NewProc("DeleteObject")
 	procDeleteDC               = gdi32.NewProc("DeleteDC")
 	procGetDIBits              = gdi32.NewProc("GetDIBits")
@@ -53,6 +55,7 @@ const (
 	smCxScreen   = 0
 	smCyScreen   = 1
 	srccopy      = 0x00CC0020
+	halftoneMode = 4
 	dibRGBColors = 0
 
 	inputMouse    = 0
@@ -174,9 +177,15 @@ func fastSampleHash(buf []byte) uint64 {
 	return h
 }
 
-// CaptureScreenJPEGIfChanged captures desktop into reused buffers and skips JPEG encoding if unchanged.
+// CaptureScreenJPEGIfChanged uses GDI StretchBlt (HALFTONE) + reused buffers for low-latency 30fps streaming.
 func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, force bool) ([]byte, int, int, uint64, bool, error) {
 	w, h := ScreenSize()
+	dw, dh := w, h
+	if maxWidth > 0 && w > maxWidth {
+		dw = maxWidth
+		dh = (h * maxWidth) / w
+	}
+
 	hdcScreen, _, _ := procGetDC.Call(0)
 	if hdcScreen == 0 {
 		return nil, w, h, 0, false, fmt.Errorf("GetDC failed")
@@ -189,7 +198,7 @@ func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, forc
 	}
 	defer procDeleteDC.Call(hdcMem)
 
-	hbm, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(w), uintptr(h))
+	hbm, _, _ := procCreateCompatibleBitmap.Call(hdcScreen, uintptr(dw), uintptr(dh))
 	if hbm == 0 {
 		return nil, w, h, 0, false, fmt.Errorf("CreateCompatibleBitmap failed")
 	}
@@ -198,25 +207,31 @@ func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, forc
 	old, _, _ := procSelectObject.Call(hdcMem, hbm)
 	defer procSelectObject.Call(hdcMem, old)
 
-	ret, _, _ := procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen, 0, 0, srccopy)
+	var ret uintptr
+	if dw == w && dh == h {
+		ret, _, _ = procBitBlt.Call(hdcMem, 0, 0, uintptr(w), uintptr(h), hdcScreen, 0, 0, srccopy)
+	} else {
+		_, _, _ = procSetStretchBltMode.Call(hdcMem, halftoneMode)
+		ret, _, _ = procStretchBlt.Call(hdcMem, 0, 0, uintptr(dw), uintptr(dh), hdcScreen, 0, 0, uintptr(w), uintptr(h), srccopy)
+	}
 	if ret == 0 {
-		return nil, w, h, 0, false, fmt.Errorf("BitBlt failed")
+		return nil, w, h, 0, false, fmt.Errorf("BitBlt/StretchBlt failed")
 	}
 
 	capState.mu.Lock()
 	defer capState.mu.Unlock()
 
-	needBytes := w * h * 4
+	needBytes := dw * dh * 4
 	if cap(capState.rawBuf) < needBytes {
 		capState.rawBuf = make([]byte, needBytes)
 	}
 	capState.rawBuf = capState.rawBuf[:needBytes]
-	capState.w, capState.h = w, h
+	capState.w, capState.h = dw, dh
 
 	bi := bitmapInfoHeader{
 		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
-		BiWidth:       int32(w),
-		BiHeight:      -int32(h),
+		BiWidth:       int32(dw),
+		BiHeight:      -int32(dh),
 		BiPlanes:      1,
 		BiBitCount:    32,
 		BiCompression: 0,
@@ -226,7 +241,7 @@ func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, forc
 		hdcMem,
 		hbm,
 		0,
-		uintptr(h),
+		uintptr(dh),
 		uintptr(unsafe.Pointer(&capState.rawBuf[0])),
 		uintptr(unsafe.Pointer(&bi)),
 		dibRGBColors,
@@ -240,11 +255,6 @@ func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, forc
 		return nil, w, h, newHash, false, nil
 	}
 
-	dw, dh := w, h
-	if maxWidth > 0 && w > maxWidth {
-		dw = maxWidth
-		dh = (h * maxWidth) / w
-	}
 	if capState.img == nil || capState.imgW != dw || capState.imgH != dh {
 		capState.img = image.NewRGBA(image.Rect(0, 0, dw, dh))
 		capState.imgW = dw
@@ -253,41 +263,11 @@ func CaptureScreenJPEGIfChanged(quality int, maxWidth int, lastHash uint64, forc
 
 	pix := capState.img.Pix
 	raw := capState.rawBuf
-	if dw == w && dh == h {
-		for i := 0; i < needBytes; i += 4 {
-			pix[i] = raw[i+2]
-			pix[i+1] = raw[i+1]
-			pix[i+2] = raw[i]
-			pix[i+3] = 255
-		}
-	} else {
-		// 2x2 area-averaged downscaling preserves thin 1px font strokes cleanly
-		for y := 0; y < dh; y++ {
-			sy := (y * h) / dh
-			sy2 := sy + 1
-			if sy2 >= h {
-				sy2 = h - 1
-			}
-			r0 := sy * w * 4
-			r1 := sy2 * w * 4
-			dstRow := y * dw * 4
-			for x := 0; x < dw; x++ {
-				sx := (x * w) / dw
-				sx2 := sx + 1
-				if sx2 >= w {
-					sx2 = w - 1
-				}
-				i00 := r0 + sx*4
-				i10 := r0 + sx2*4
-				i01 := r1 + sx*4
-				i11 := r1 + sx2*4
-				di := dstRow + x*4
-				pix[di] = uint8((int(raw[i00+2]) + int(raw[i10+2]) + int(raw[i01+2]) + int(raw[i11+2]) + 2) >> 2)
-				pix[di+1] = uint8((int(raw[i00+1]) + int(raw[i10+1]) + int(raw[i01+1]) + int(raw[i11+1]) + 2) >> 2)
-				pix[di+2] = uint8((int(raw[i00]) + int(raw[i10]) + int(raw[i01]) + int(raw[i11]) + 2) >> 2)
-				pix[di+3] = 255
-			}
-		}
+	for i := 0; i < needBytes; i += 4 {
+		pix[i] = raw[i+2]
+		pix[i+1] = raw[i+1]
+		pix[i+2] = raw[i]
+		pix[i+3] = 255
 	}
 
 	capState.jpegBuf.Reset()
