@@ -56,29 +56,45 @@ namespace AmuranDesktop
             Foreground = Theme.Text;
             NativeUI.ApplyDarkTitleBar(this);
 
-            var root = new DockPanel();
-            var hdr = new Border { Background = Theme.Panel2, BorderBrush = Theme.Border, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(12, 8, 12, 8) };
-            var hdrRow = new DockPanel();
+            var root = new Grid { Background = Theme.BrushFrom("#020403") };
+            var viewHost = new Grid { Background = Theme.BrushFrom("#020403"), ClipToBounds = true };
+            _screenImg = new Image { Stretch = Stretch.Uniform, Focusable = true };
+            if (initialFrame != null) _screenImg.Source = initialFrame;
+            RenderOptions.SetBitmapScalingMode(_screenImg, BitmapScalingMode.HighQuality);
+            viewHost.Children.Add(_screenImg);
+            root.Children.Add(viewHost);
 
-            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(new TextBlock { Text = _hostname, FontWeight = FontWeights.Bold, FontSize = 14, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
+            var hdr = new Border
+            {
+                Background = Theme.BrushFrom("#D908100C"),
+                BorderBrush = Theme.BrushFrom("#4010B981"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12, 6, 10, 6),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(12, 10, 12, 0)
+            };
+            var hdrRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            hdrRow.Children.Add(new TextBlock { Text = _hostname, FontWeight = FontWeights.Bold, FontSize = 13.5, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
             _modeBadgeBorder = NativeUI.MakeBadge(Icons.Shield, "VIEW ONLY", "warn", out _modeBadgeText);
-            left.Children.Add(_modeBadgeBorder);
-            DockPanel.SetDock(left, Dock.Left);
-            hdrRow.Children.Add(left);
+            _modeBadgeBorder.Margin = new Thickness(0, 0, 8, 0);
+            hdrRow.Children.Add(_modeBadgeBorder);
 
-            var right = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            _toggleModeBtn = NativeUI.MakeButton(Icons.Cursor, "Enable Control", "primary", (s, e) => { _controlMode = !_controlMode; UpdateHeader(); FocusImage(); });
+            _toggleModeBtn = NativeUI.MakeButton(Icons.Cursor, "Control", "primary", (s, e) => { _controlMode = !_controlMode; UpdateHeader(); FocusImage(); });
             _pauseBtn = NativeUI.MakeButton(Icons.Pause, "Pause Input", "normal", (s, e) => { _inputPaused = !_inputPaused; UpdateHeader(); });
-            right.Children.Add(_toggleModeBtn);
-            right.Children.Add(_pauseBtn);
-            right.Children.Add(NativeUI.MakeButton("", "Esc", "normal", (s, e) => SendCombo(new int[] { 27 })));
-            right.Children.Add(NativeUI.MakeButton("", "Alt+Tab", "normal", (s, e) => SendCombo(new int[] { 18, 9 })));
-            right.Children.Add(NativeUI.MakeButton("", "Win+D", "normal", (s, e) => SendCombo(new int[] { 91, 68 })));
-            right.Children.Add(NativeUI.MakeButton("", "Ctrl+C", "normal", (s, e) => SendCombo(new int[] { 17, 67 })));
-            right.Children.Add(NativeUI.MakeButton("", "Ctrl+V", "normal", (s, e) => SendCombo(new int[] { 17, 86 })));
-            right.Children.Add(NativeUI.MakeButton(Icons.Keyboard, "Type Text", "normal", (s, e) => PromptTypeText()));
-            right.Children.Add(NativeUI.MakeButton(Icons.Camera, "Snapshot", "normal", async (s, e) =>
+            hdrRow.Children.Add(_toggleModeBtn);
+            hdrRow.Children.Add(_pauseBtn);
+            hdrRow.Children.Add(MasterConsoleWindow.MakeDropdownButton(Icons.Keyboard, "Keys", "normal", new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("Esc", () => SendCombo(new int[] { 27 })),
+                new KeyValuePair<string, Action>("Alt + Tab", () => SendCombo(new int[] { 18, 9 })),
+                new KeyValuePair<string, Action>("Win + D (Desktop)", () => SendCombo(new int[] { 91, 68 })),
+                new KeyValuePair<string, Action>("Ctrl + C", () => SendCombo(new int[] { 17, 67 })),
+                new KeyValuePair<string, Action>("Ctrl + V", () => SendCombo(new int[] { 17, 86 })),
+                new KeyValuePair<string, Action>("Type Text...", () => PromptTypeText())
+            }));
+            hdrRow.Children.Add(NativeUI.MakeButton(Icons.Camera, "Snap", "normal", async (s, e) =>
             {
                 await _api.PostJson("/api/feature", new Dictionary<string, object>
                 {
@@ -87,24 +103,10 @@ namespace AmuranDesktop
                     { "action", "start" }
                 });
             }));
-            right.Children.Add(NativeUI.MakeButton(Icons.Monitor, "Fullscreen", "normal", (s, e) => ToggleFullscreen()));
-            right.Children.Add(NativeUI.MakeButton(Icons.Close, "Close", "danger", (s, e) => Close()));
-            hdrRow.Children.Add(right);
+            hdrRow.Children.Add(NativeUI.MakeButton(Icons.Monitor, "Fullscreen", "normal", (s, e) => ToggleFullscreen()));
+            hdrRow.Children.Add(NativeUI.MakeButton(Icons.Close, "Close", "danger", (s, e) => Close()));
             hdr.Child = hdrRow;
-            DockPanel.SetDock(hdr, Dock.Top);
             root.Children.Add(hdr);
-
-            var footer = new Border { Background = Theme.Panel, BorderBrush = Theme.Border, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 5, 12, 5) };
-            footer.Child = new TextBlock { Text = "Click inside the screen area to focus mouse & keyboard input. F11 toggles Fullscreen.", Foreground = Theme.Muted, FontSize = 11.5 };
-            DockPanel.SetDock(footer, Dock.Bottom);
-            root.Children.Add(footer);
-
-            var viewHost = new Grid { Background = Theme.BrushFrom("#020403"), ClipToBounds = true };
-            _screenImg = new Image { Stretch = Stretch.Uniform, Focusable = true };
-            if (initialFrame != null) _screenImg.Source = initialFrame;
-            RenderOptions.SetBitmapScalingMode(_screenImg, BitmapScalingMode.HighQuality);
-            viewHost.Children.Add(_screenImg);
-            root.Children.Add(viewHost);
             Content = root;
 
             _screenImg.MouseMove += ScreenImg_MouseMove;
@@ -336,35 +338,45 @@ namespace AmuranDesktop
             DockPanel.SetDock(header, Dock.Top);
             shell.Children.Add(header);
 
-            // TOOLBAR RIBBON
-            var toolbar = new Border { Background = Theme.Panel2, BorderBrush = Theme.Border, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 8, 18, 4) };
+            // STREAMLINED CINEMA TOOLBAR RIBBON
+            var toolbar = new Border { Background = Theme.Panel2, BorderBrush = Theme.Border, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(18, 7, 18, 4) };
             var tbWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.CheckSquare, "Select All", "primary", (s, e) => SelectAll()));
+            tbWrap.Children.Add(NativeUI.MakeButton(Icons.CheckSquare, "Select All", "normal", (s, e) => SelectAll()));
             tbWrap.Children.Add(NativeUI.MakeButton(Icons.ClearSquare, "Clear", "normal", (s, e) => ClearSelection()));
             AddSep(tbWrap);
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Eye, "Remote View", "normal", (s, e) => OpenRemote(false)));
+            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Eye, "View Only", "normal", (s, e) => OpenRemote(false)));
             tbWrap.Children.Add(NativeUI.MakeButton(Icons.Cursor, "Remote Control", "primary", (s, e) => OpenRemote(true)));
             _demoBtn = NativeUI.MakeButton(Icons.Play, "Start Demo", "normal", (s, e) => ToggleDemo());
             tbWrap.Children.Add(_demoBtn);
             AddSep(tbWrap);
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Lock, "Lock", "normal", (s, e) => SendFeature("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "start")));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Unlock, "Unlock", "normal", (s, e) => SendFeature("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "stop")));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Message, "Message", "normal", (s, e) => PromptMessage()));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Monitor, "Identify", "normal", (s, e) => SendFeature("7310707d-3918-460d-a949-b060bcc4074e", "start")));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Terminal, "Start App", "normal", (s, e) => PromptStartApp()));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.External, "Open URL", "normal", (s, e) => PromptOpenUrl()));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Upload, "Send File", "normal", (s, e) => SendFile()));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Download, "Collect File", "normal", (s, e) => PromptCollectFile()));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Camera, "Screenshot", "normal", (s, e) => SendFeature("d5ee3aac-2a87-4d05-b827-0c20344490bd", "start")));
-            AddSep(tbWrap);
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Zap, "Power On", "normal", (s, e) => SendFeature("f483c659-b5e7-4dbc-bd91-2c9403e70ebd", "start")));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.LogOut, "Log Off", "normal", (s, e) => SendFeature("7311d43d-ab53-439e-a03a-8cb25f7ed526", "start")));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Refresh, "Reboot", "normal", (s, e) => SendFeature("4f7d98f0-395a-4fff-b968-e49b8d0f748c", "start")));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Power, "Power Down", "danger", (s, e) => SendFeature("6f5a27a0-0e2f-496e-afcc-7aae62eede10", "start")));
-            AddSep(tbWrap);
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Globe, "Any Network", "normal", (s, e) => SendFeature("c8e12a90-4a11-4f5c-b9e2-119988776602", "start", new Dictionary<string, object> { { "mode", "auto" } })));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.Wifi, "LAN Only", "normal", (s, e) => SendFeature("c8e12a90-4a11-4f5c-b9e2-119988776602", "start", new Dictionary<string, object> { { "mode", "lan_only" } })));
-            tbWrap.Children.Add(NativeUI.MakeButton(Icons.StopOct, "Stop Agent", "danger", (s, e) => StopAgentAction()));
+            tbWrap.Children.Add(MakeDropdownButton(Icons.Lock, "Classroom ▾", "normal", new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("Lock Student Screen", () => SendFeature("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "start")),
+                new KeyValuePair<string, Action>("Unlock Student Screen", () => SendFeature("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79", "stop")),
+                new KeyValuePair<string, Action>("Send Message...", () => PromptMessage()),
+                new KeyValuePair<string, Action>("Identify Student", () => SendFeature("7310707d-3918-460d-a949-b060bcc4074e", "start")),
+                new KeyValuePair<string, Action>("Take Screenshot", () => SendFeature("d5ee3aac-2a87-4d05-b827-0c20344490bd", "start"))
+            }));
+            tbWrap.Children.Add(MakeDropdownButton(Icons.Terminal, "Apps & Files ▾", "normal", new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("Start App...", () => PromptStartApp()),
+                new KeyValuePair<string, Action>("Open Website URL...", () => PromptOpenUrl()),
+                new KeyValuePair<string, Action>("Send File...", () => SendFile()),
+                new KeyValuePair<string, Action>("Collect File...", () => PromptCollectFile())
+            }));
+            tbWrap.Children.Add(MakeDropdownButton(Icons.Power, "Power ▾", "normal", new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("Power On (Wake-on-LAN)", () => SendFeature("f483c659-b5e7-4dbc-bd91-2c9403e70ebd", "start")),
+                new KeyValuePair<string, Action>("Log Off User", () => SendFeature("7311d43d-ab53-439e-a03a-8cb25f7ed526", "start")),
+                new KeyValuePair<string, Action>("Reboot PC", () => SendFeature("4f7d98f0-395a-4fff-b968-e49b8d0f748c", "start")),
+                new KeyValuePair<string, Action>("Shut Down PC", () => SendFeature("6f5a27a0-0e2f-496e-afcc-7aae62eede10", "start"))
+            }));
+            tbWrap.Children.Add(MakeDropdownButton(Icons.Globe, "Network & Agent ▾", "normal", new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("Any Network (Auto WAN+LAN)", () => SendFeature("c8e12a90-4a11-4f5c-b9e2-119988776602", "start", new Dictionary<string, object> { { "mode", "auto" } })),
+                new KeyValuePair<string, Action>("LAN Only Mode", () => SendFeature("c8e12a90-4a11-4f5c-b9e2-119988776602", "start", new Dictionary<string, object> { { "mode", "lan_only" } })),
+                new KeyValuePair<string, Action>("Stop Student Monitoring", () => StopAgentAction())
+            }));
             toolbar.Child = tbWrap;
             DockPanel.SetDock(toolbar, Dock.Top);
             shell.Children.Add(toolbar);
@@ -497,6 +509,57 @@ namespace AmuranDesktop
                 await LoadPendingPermissionsAsync();
                 StartWsLoop();
             };
+        }
+
+        public static Button MakeDropdownButton(string iconData, string text, string kind, KeyValuePair<string, Action>[] items)
+        {
+            Button btn = null;
+            btn = NativeUI.MakeButton(iconData, text, kind, (s, e) =>
+            {
+                var cm = new ContextMenu
+                {
+                    Background = Theme.Panel,
+                    Foreground = Theme.Text,
+                    BorderBrush = Theme.BorderHi,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(4)
+                };
+                const string miStyleXaml = @"
+<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+       xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+       TargetType='MenuItem'>
+  <Setter Property='Foreground' Value='#ECFDF5'/>
+  <Setter Property='Background' Value='#0B110E'/>
+  <Setter Property='Padding' Value='10,7'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='MenuItem'>
+        <Border x:Name='Bd' Background='{TemplateBinding Background}' CornerRadius='5' Padding='{TemplateBinding Padding}'>
+          <ContentPresenter ContentSource='Header' TextElement.Foreground='{TemplateBinding Foreground}'/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property='IsHighlighted' Value='True'>
+            <Setter TargetName='Bd' Property='Background' Value='#162B20'/>
+            <Setter Property='Foreground' Value='#34D399'/>
+          </Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>";
+                var miStyle = (Style)System.Windows.Markup.XamlReader.Parse(miStyleXaml);
+                foreach (var kv in items)
+                {
+                    var act = kv.Value;
+                    var mi = new MenuItem { Header = kv.Key, Style = miStyle };
+                    mi.Click += (ms, me) => act();
+                    cm.Items.Add(mi);
+                }
+                cm.PlacementTarget = btn;
+                cm.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+                cm.IsOpen = true;
+            });
+            return btn;
         }
 
         private static void AddSep(WrapPanel p)

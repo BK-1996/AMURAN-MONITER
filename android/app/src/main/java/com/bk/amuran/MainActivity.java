@@ -36,10 +36,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * AMURAN Monitor v3.1 Android Console — Simple Master Role Only (View-Only).
- *  - Cyber-Emerald NOC Dashboard with live in-place thumbnail updates (zero stutter/flash).
- *  - Generates RSA-4096 Master Key and exports .amuranauth cleanly for Student PCs.
- *  - Cross-ISP Relay support (Cloudflare Tunnel wss:// or Tailscale ws://) + Class Wi-Fi LAN scan.
+ * AMURAN Monitor v3.1 Android Console — Approved Sleek NOC & Cinema Design.
+ * Matches the verified preview layout: compact header, clean telemetry strip,
+ * edge-to-edge 16:9 Student cards with overlay pills & Watch/Stop pills,
+ * floating bottom tab dock, and clean 3-card Key & Cross-ISP setup.
  */
 public final class MainActivity extends Activity implements AmuranMasterClient.Observer {
 
@@ -50,19 +50,17 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         LinearLayout card;
         ImageView thumb;
         TextView placeholderTv;
+        TextView liveOverlayPill;
+        TextView ipOverlayPill;
         TextView titleTv;
         TextView metaTv;
-        TextView onlinePill;
-        TextView e2eePill;
         long lastDecodedAt;
     }
 
     private MasterSessionManager mgr;
-    private TextView statusBadge;
-    private TextView keyBadge;
-    private TextView onlineCountTv;
-    private TextView e2eeCountTv;
-    private TextView modeCountTv;
+    private TextView liveCountPill;
+    private TextView telemetryKeyTv;
+    private TextView telemetryNetTv;
 
     private LinearLayout pageMonitor;
     private LinearLayout pageKey;
@@ -95,7 +93,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(AmuranUiKit.BG);
+        root.setBackgroundColor(AmuranUiKit.SURFACE);
 
         root.addView(buildHeader());
 
@@ -104,7 +102,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         LinearLayout contentWrap = new LinearLayout(this);
         contentWrap.setOrientation(LinearLayout.VERTICAL);
         int pad = AmuranUiKit.dp(this, 12);
-        contentWrap.setPadding(pad, pad, pad, pad);
+        contentWrap.setPadding(pad, AmuranUiKit.dp(this, 8), pad, pad);
 
         pageMonitor = buildMonitorPage();
         pageKey = buildKeyPage();
@@ -115,7 +113,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
 
         root.addView(scroller, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(buildBottomNav());
+        root.addView(buildBottomDock());
         setContentView(root);
 
         switchTab(0);
@@ -144,53 +142,52 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
     private View buildHeader() {
         LinearLayout hdr = new LinearLayout(this);
         hdr.setOrientation(LinearLayout.VERTICAL);
-        hdr.setBackground(AmuranUiKit.gradientBox(0xFF0E1B14, 0xFF070D0A, 0, 0, this));
-        int p = AmuranUiKit.dp(this, 12);
-        hdr.setPadding(p, p, p, AmuranUiKit.dp(this, 10));
+        hdr.setBackground(AmuranUiKit.gradientBox(0xFF0C1913, 0xFF070E0B, 0, 0, this));
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
+        int px = AmuranUiKit.dp(this, 14);
+        int py = AmuranUiKit.dp(this, 11);
+        topRow.setPadding(px, py, px, py);
 
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.mipmap.ic_launcher);
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
-                AmuranUiKit.dp(this, 36), AmuranUiKit.dp(this, 36));
+                AmuranUiKit.dp(this, 32), AmuranUiKit.dp(this, 32));
         logoLp.rightMargin = AmuranUiKit.dp(this, 10);
         topRow.addView(logo, logoLp);
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView appTitle = new TextView(this);
-        appTitle.setText("AMURAN Monitor");
-        appTitle.setTextColor(AmuranUiKit.TEXT);
-        appTitle.setTextSize(17.5f);
+        appTitle.setText("AMURAN");
+        appTitle.setTextColor(0xFFFFFFFF);
+        appTitle.setTextSize(16);
         appTitle.setTypeface(Typeface.DEFAULT_BOLD);
 
         TextView subTitle = new TextView(this);
-        subTitle.setText("MASTER · VIEW-ONLY · BY BK");
+        subTitle.setText("Master · View Only");
         subTitle.setTextColor(0xFF34D399);
-        subTitle.setTextSize(10.5f);
+        subTitle.setTextSize(11);
         subTitle.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(appTitle);
         titleCol.addView(subTitle);
         topRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        keyBadge = AmuranUiKit.makeBadge(this, "No Key", "warn");
-        LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(
+        liveCountPill = AmuranUiKit.makeBadge(this, "0 Live", "ok");
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        kLp.rightMargin = AmuranUiKit.dp(this, 6);
-        topRow.addView(keyBadge, kLp);
+        lLp.rightMargin = AmuranUiKit.dp(this, 8);
+        topRow.addView(liveCountPill, lLp);
 
-        statusBadge = AmuranUiKit.makeBadge(this, "LAN Ready", "neutral");
-        topRow.addView(statusBadge);
+        Button scanBtn = AmuranUiKit.makePillAction(this, "Scan", "primary", v -> runLanScan());
+        topRow.addView(scanBtn);
+
         hdr.addView(topRow);
-
         View divider = new View(this);
-        divider.setBackgroundColor(AmuranUiKit.BORDER);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2);
-        dLp.topMargin = AmuranUiKit.dp(this, 8);
-        hdr.addView(divider, dLp);
+        divider.setBackgroundColor(0xFF182B22);
+        hdr.addView(divider, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1));
         return hdr;
     }
 
@@ -198,50 +195,44 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Hero stats + Nano Banana cyber banner + quick actions
-        LinearLayout hero = AmuranUiKit.makeHeroCard(this);
+        // Compact 1-line Telemetry Strip (matches Preview)
+        LinearLayout telemetry = new LinearLayout(this);
+        telemetry.setOrientation(LinearLayout.HORIZONTAL);
+        telemetry.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tLp.bottomMargin = AmuranUiKit.dp(this, 10);
+        tLp.leftMargin = AmuranUiKit.dp(this, 2);
+        tLp.rightMargin = AmuranUiKit.dp(this, 2);
+        telemetry.setLayoutParams(tLp);
+
+        telemetryKeyTv = new TextView(this);
+        telemetryKeyTv.setText("Key: None");
+        telemetryKeyTv.setTextColor(AmuranUiKit.MUTED);
+        telemetryKeyTv.setTextSize(12);
+        telemetry.addView(telemetryKeyTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        telemetryNetTv = new TextView(this);
+        telemetryNetTv.setText("● Wi-Fi LAN");
+        telemetryNetTv.setTextColor(0xFF34D399);
+        telemetryNetTv.setTextSize(12);
+        telemetryNetTv.setTypeface(Typeface.DEFAULT_BOLD);
+        telemetry.addView(telemetryNetTv);
+        page.addView(telemetry);
+
+        // Sleek Hero Empty State with Nano Banana Art when waiting
+        emptyStateCard = AmuranUiKit.makeCard(this);
         ImageView heroBanner = new ImageView(this);
         heroBanner.setImageResource(R.drawable.amuran_hero);
         heroBanner.setScaleType(ImageView.ScaleType.CENTER_CROP);
         LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, AmuranUiKit.dp(this, 88));
+                LinearLayout.LayoutParams.MATCH_PARENT, AmuranUiKit.dp(this, 96));
         hbLp.bottomMargin = AmuranUiKit.dp(this, 10);
-        hero.addView(heroBanner, hbLp);
+        emptyStateCard.addView(heroBanner, hbLp);
 
-        LinearLayout statsRow = new LinearLayout(this);
-        statsRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        srLp.bottomMargin = AmuranUiKit.dp(this, 10);
-        statsRow.setLayoutParams(srLp);
-
-        onlineCountTv = addStatBox(statsRow, "ONLINE", "0");
-        e2eeCountTv = addStatBox(statsRow, "E2EE ACTIVE", "0");
-        modeCountTv = addStatBox(statsRow, "NETWORK", "LAN");
-        hero.addView(statsRow);
-
-        LinearLayout actRow = new LinearLayout(this);
-        actRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button scanBtn = AmuranUiKit.makeButton(this, "Scan Class Wi-Fi", true, v -> runLanScan());
-        Button wakeBtn = AmuranUiKit.makeButton(this, "Refresh Screens", false, v -> {
-            for (AmuranMasterClient.AgentState st : mgr.getClient().getAgentsSnapshot()) {
-                if (st.online && st.e2eeActive && !st.monitoringPaused) {
-                    mgr.getClient().requestScreenshot(st.id);
-                }
-            }
-            Toast.makeText(this, "Refreshing student screens...", Toast.LENGTH_SHORT).show();
-        });
-        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.rightMargin = AmuranUiKit.dp(this, 8);
-        actRow.addView(scanBtn, lp1);
-        actRow.addView(wakeBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        hero.addView(actRow);
-        page.addView(hero);
-
-        emptyStateCard = AmuranUiKit.makeCard(this);
-        emptyTitleTv = AmuranUiKit.makeSectionTitle(this, "Step 1: Generate Your Master Key");
+        emptyTitleTv = AmuranUiKit.makeSectionTitle(this, "Generate Your Master Key");
         emptyBodyTv = AmuranUiKit.makeMutedText(this, "", 12.5f);
-        emptyActionBtn = AmuranUiKit.makeButton(this, "Open Student Key Setup", true, v -> switchTab(1));
+        emptyActionBtn = AmuranUiKit.makeButton(this, "Setup Student Key & Network", true, v -> switchTab(1));
         LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         eaLp.topMargin = AmuranUiKit.dp(this, 10);
@@ -256,49 +247,17 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         return page;
     }
 
-    private TextView addStatBox(LinearLayout parent, String label, String initial) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setBackground(AmuranUiKit.boxBg(0xFF07100C, AmuranUiKit.BORDER, 9, this));
-        int p = AmuranUiKit.dp(this, 8);
-        box.setPadding(p, p, p, p);
-
-        TextView val = new TextView(this);
-        val.setText(initial);
-        val.setTextColor(0xFF34D399);
-        val.setTextSize(16);
-        val.setTypeface(Typeface.DEFAULT_BOLD);
-
-        TextView lbl = new TextView(this);
-        lbl.setText(label);
-        lbl.setTextColor(AmuranUiKit.MUTED);
-        lbl.setTextSize(10);
-        lbl.setTypeface(Typeface.DEFAULT_BOLD);
-
-        box.addView(val);
-        box.addView(lbl);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp.rightMargin = AmuranUiKit.dp(this, 6);
-        parent.addView(box, lp);
-        return val;
-    }
-
     private LinearLayout buildKeyPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Card 1: Generate Master Key & Export .amuranauth for Student PC
-        LinearLayout genCard = AmuranUiKit.makeHeroCard(this);
-        genCard.addView(AmuranUiKit.makeSectionTitle(this, "1. Generate Key & Export for Student PC"));
-        genCard.addView(AmuranUiKit.makeMutedText(this,
-                "Generate an RSA-4096 Master Key on Android, then tap Export Student Key to save classroom1.amuranauth and import it on Student PCs.", 12));
-
+        // Card 1: Generate & Export Student Key
+        LinearLayout genCard = AmuranUiKit.makeCard(this);
+        genCard.addView(AmuranUiKit.makeSectionTitle(this, "1. Generate & Export Student Key"));
         keyNameInput = AmuranUiKit.makeInput(this, "Key name (e.g. classroom1)", "classroom1");
         locationInput = AmuranUiKit.makeInput(this, "Classroom / Location", "Lab-01");
-        exportPwInput = AmuranUiKit.makeInput(this, "Student import password (optional)", "");
+        exportPwInput = AmuranUiKit.makeInput(this, "Password (optional — leave blank if none)", "");
         exportPwInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-
         genCard.addView(keyNameInput);
         genCard.addView(locationInput);
         genCard.addView(exportPwInput);
@@ -306,35 +265,37 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         Button genBtn = AmuranUiKit.makeButton(this, "Generate Key", true, v -> generateAndroidKey());
-        Button expBtn = AmuranUiKit.makeButton(this, "Export Student Key", false, v -> exportOnboardingDoc());
+        Button expBtn = AmuranUiKit.makeButton(this, "Export .amuranauth", false, v -> exportOnboardingDoc());
         LinearLayout.LayoutParams lpA = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lpA.rightMargin = AmuranUiKit.dp(this, 8);
         row.addView(genBtn, lpA);
         row.addView(expBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         genCard.addView(row);
 
-        identitySummaryView = AmuranUiKit.makeMutedText(this, "No Master Key generated yet.", 12);
+        identitySummaryView = AmuranUiKit.makeMutedText(this, "No Master Key generated yet.", 11.5f);
         LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        idLp.topMargin = AmuranUiKit.dp(this, 10);
+        idLp.topMargin = AmuranUiKit.dp(this, 8);
         genCard.addView(identitySummaryView, idLp);
         page.addView(genCard);
 
-        // Card 2: Different Network / Cross-ISP Connection
+        // Card 2: Connect Over Different Internet (Optional Cross-ISP)
         LinearLayout ispCard = AmuranUiKit.makeCard(this);
-        ispCard.addView(AmuranUiKit.makeSectionTitle(this, "2. Different Network / Cross-ISP Setup"));
-        ispCard.addView(AmuranUiKit.makeMutedText(this,
-                "• Same Wi-Fi: Leave Relay blank and use Scan Class Wi-Fi.\n"
-                        + "• Different Internet (Mobile Data <-> Home/School Wi-Fi): On any PC open AMURAN Configurator -> Network -> Start Cloudflare Tunnel, paste the wss://...trycloudflare.com link below, then Export Student Key!",
-                12));
+        ispCard.addView(AmuranUiKit.makeSectionTitle(this, "2. Connect Over Different Internet (Optional)"));
+        TextView ispHint = AmuranUiKit.makeMutedText(this,
+                "Leave blank for same Wi-Fi. For different ISPs, paste your PC Cloudflare Relay URL before exporting:", 12);
+        LinearLayout.LayoutParams ihLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ihLp.bottomMargin = AmuranUiKit.dp(this, 8);
+        ispCard.addView(ispHint, ihLp);
 
-        relayUrlInput = AmuranUiKit.makeInput(this, "Cross-ISP Relay URL (wss://...trycloudflare.com or ws://...)", "");
+        relayUrlInput = AmuranUiKit.makeInput(this, "wss://demo-lab.trycloudflare.com", "");
         ispCard.addView(relayUrlInput);
 
         LinearLayout relayBtns = new LinearLayout(this);
         relayBtns.setOrientation(LinearLayout.HORIZONTAL);
-        Button saveRelayBtn = AmuranUiKit.makeButton(this, "Save & Connect Relay", true, v -> saveRelayAndConnect());
-        Button testRelayBtn = AmuranUiKit.makeButton(this, "Test Relay", false, v -> testRelayReachability());
+        Button saveRelayBtn = AmuranUiKit.makeButton(this, "Connect Relay", true, v -> saveRelayAndConnect());
+        Button testRelayBtn = AmuranUiKit.makeButton(this, "Test Health", false, v -> testRelayReachability());
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         rlp.rightMargin = AmuranUiKit.dp(this, 8);
         relayBtns.addView(saveRelayBtn, rlp);
@@ -348,10 +309,10 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         ispCard.addView(relayTestStatusView, rtsLp);
         page.addView(ispCard);
 
-        // Card 3: Direct Student IP or Existing PC Key
+        // Card 3: Direct IP or Existing Key Import
         LinearLayout extraCard = AmuranUiKit.makeCard(this);
-        extraCard.addView(AmuranUiKit.makeSectionTitle(this, "3. Direct Student IP / Import PC Key"));
-        directIpInput = AmuranUiKit.makeInput(this, "Student PC IP (e.g. 192.168.1.25 or 100.x.y.z)", "");
+        extraCard.addView(AmuranUiKit.makeSectionTitle(this, "3. Direct Student IP / Existing Key"));
+        directIpInput = AmuranUiKit.makeInput(this, "Student PC IP (e.g. 192.168.1.25)", "");
         extraCard.addView(directIpInput);
 
         LinearLayout extraRow = new LinearLayout(this);
@@ -366,7 +327,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
             Toast.makeText(this, "Connecting to " + host + ":12100...", Toast.LENGTH_SHORT).show();
             switchTab(0);
         });
-        Button impBtn = AmuranUiKit.makeButton(this, "Import PC Key...", false, v -> pickKeyDocument());
+        Button impBtn = AmuranUiKit.makeButton(this, "Import Key", false, v -> pickKeyDocument());
         LinearLayout.LayoutParams lpB = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lpB.rightMargin = AmuranUiKit.dp(this, 8);
         extraRow.addView(ipBtn, lpB);
@@ -374,32 +335,39 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         extraCard.addView(extraRow);
 
         TextView aboutTv = AmuranUiKit.makeMutedText(this,
-                "AMURAN Monitor v3.1 · Developed by BK · Reference: Veyon (GPLv2) · Master View-Only · Zero Runtime Permissions",
+                "AMURAN Monitor v3.1 · Developed by BK · Reference: Veyon (GPLv2) · Master View-Only",
                 11);
         LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        abLp.topMargin = AmuranUiKit.dp(this, 10);
+        abLp.topMargin = AmuranUiKit.dp(this, 8);
         extraCard.addView(aboutTv, abLp);
         page.addView(extraCard);
 
         return page;
     }
 
-    private View buildBottomNav() {
-        LinearLayout nav = new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(AmuranUiKit.PANEL);
-        int p = AmuranUiKit.dp(this, 8);
-        nav.setPadding(p, p, p, p);
+    private View buildBottomDock() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setBackgroundColor(AmuranUiKit.SURFACE);
+        int pad = AmuranUiKit.dp(this, 10);
+        outer.setPadding(pad, AmuranUiKit.dp(this, 4), pad, pad);
+
+        LinearLayout pillDock = new LinearLayout(this);
+        pillDock.setOrientation(LinearLayout.HORIZONTAL);
+        pillDock.setBackground(AmuranUiKit.boxBg(AmuranUiKit.PANEL, 0xFF1B2F25, 16, this));
+        int ip = AmuranUiKit.dp(this, 6);
+        pillDock.setPadding(ip, ip, ip, ip);
 
         navMonitorBtn = AmuranUiKit.makeButton(this, "Monitor", true, v -> switchTab(0));
-        navKeyBtn = AmuranUiKit.makeButton(this, "Student Key & Cross-ISP", false, v -> switchTab(1));
+        navKeyBtn = AmuranUiKit.makeButton(this, "Key & Cross-ISP", false, v -> switchTab(1));
 
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.rightMargin = AmuranUiKit.dp(this, 8);
-        nav.addView(navMonitorBtn, lp1);
-        nav.addView(navKeyBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        return nav;
+        lp1.rightMargin = AmuranUiKit.dp(this, 6);
+        pillDock.addView(navMonitorBtn, lp1);
+        pillDock.addView(navKeyBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        outer.addView(pillDock, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return outer;
     }
 
     private void switchTab(int idx) {
@@ -410,10 +378,10 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
     }
 
     private void styleNavBtn(Button b, boolean active) {
-        b.setTextColor(active ? 0xFF03150D : AmuranUiKit.TEXT);
+        b.setTextColor(active ? 0xFF03150D : 0xFF89B09C);
         b.setBackground(active
-                ? AmuranUiKit.gradientBox(0xFF34D399, AmuranUiKit.ACCENT2, 0xFF10B981, 9, this)
-                : AmuranUiKit.boxBg(AmuranUiKit.PANEL2, AmuranUiKit.BORDER, 9, this));
+                ? AmuranUiKit.boxBg(AmuranUiKit.ACCENT, AmuranUiKit.ACCENT, 12, this)
+                : AmuranUiKit.boxBg(0x00000000, 0, 12, this));
     }
 
     private void refreshAllUi() {
@@ -424,53 +392,40 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
 
     private void refreshHeaderBadges() {
         AmuranMasterClient cl = mgr.getClient();
-        if (cl.isRelayConnected()) {
-            statusBadge.setText("Relay Online");
-            AmuranUiKit.styleBadge(this, statusBadge, "ok");
-            if (modeCountTv != null) modeCountTv.setText("CROSS-ISP");
-        } else if (cl.getRelayUrl().isEmpty()) {
-            statusBadge.setText("LAN Ready");
-            AmuranUiKit.styleBadge(this, statusBadge, "neutral");
-            if (modeCountTv != null) modeCountTv.setText("LAN");
-        } else {
-            statusBadge.setText("Connecting");
-            AmuranUiKit.styleBadge(this, statusBadge, "warn");
-            if (modeCountTv != null) modeCountTv.setText("RELAY...");
-        }
-
         AmuranCrypto.MasterBundle id = cl.getIdentity();
-        if (id != null && !id.keyName.isEmpty()) {
-            keyBadge.setText("Key: " + id.keyName);
-            AmuranUiKit.styleBadge(this, keyBadge, "ok");
+        telemetryKeyTv.setText("Key: " + ((id != null && !id.keyName.isEmpty()) ? id.keyName : "None"));
+        telemetryKeyTv.setTextColor((id != null && !id.keyName.isEmpty()) ? 0xFF34D399 : AmuranUiKit.WARN);
+
+        if (cl.isRelayConnected()) {
+            telemetryNetTv.setText("● Cross-ISP Relay");
+            telemetryNetTv.setTextColor(0xFF34D399);
+        } else if (cl.getRelayUrl().isEmpty()) {
+            telemetryNetTv.setText("● Wi-Fi LAN Ready");
+            telemetryNetTv.setTextColor(0xFF34D399);
         } else {
-            keyBadge.setText("No Key");
-            AmuranUiKit.styleBadge(this, keyBadge, "warn");
+            telemetryNetTv.setText("● Connecting Relay...");
+            telemetryNetTv.setTextColor(AmuranUiKit.WARN);
         }
 
         int onCount = 0;
-        int e2eeCount = 0;
         for (AmuranMasterClient.AgentState st : cl.getAgentsSnapshot()) {
             if (st.online) onCount++;
-            if (st.e2eeActive) e2eeCount++;
         }
-        if (onlineCountTv != null) onlineCountTv.setText(String.valueOf(onCount));
-        if (e2eeCountTv != null) e2eeCountTv.setText(String.valueOf(e2eeCount));
+        liveCountPill.setText(onCount + " Live");
+        AmuranUiKit.styleBadge(this, liveCountPill, onCount > 0 ? "ok" : "neutral");
     }
 
     private void refreshIdentityCard() {
         AmuranCrypto.MasterBundle id = mgr.getClient().getIdentity();
         if (id == null || id.privateKeyPem.isEmpty()) {
-            identitySummaryView.setText("No Master Key generated yet. Tap 'Generate Key' above, then tap 'Export Student Key'.");
+            identitySummaryView.setText("No Master Key yet. Tap Generate Key, then Export .amuranauth for Students.");
             return;
         }
         if (relayUrlInput.getText().toString().isEmpty() && !mgr.getClient().getRelayUrl().isEmpty()) {
             relayUrlInput.setText(mgr.getClient().getRelayUrl());
         }
-        String shortFp = id.fingerprint.length() > 16 ? id.fingerprint.substring(0, 16) + "..." : id.fingerprint;
-        identitySummaryView.setText(
-                "Active Master Key: " + id.keyName + " (RSA-4096 · View-Only)\n"
-                        + "Fingerprint: " + shortFp + "\n"
-                        + "Tap 'Export Student Key' to save " + id.keyName + ".amuranauth for Student PCs.");
+        String shortFp = id.fingerprint.length() > 14 ? id.fingerprint.substring(0, 14) + "..." : id.fingerprint;
+        identitySummaryView.setText("Active: " + id.keyName + " (RSA-4096) · ID " + shortFp);
     }
 
     /**
@@ -481,10 +436,10 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         if (list.isEmpty()) {
             emptyStateCard.setVisibility(View.VISIBLE);
             boolean hasKey = mgr.getClient().getIdentity() != null;
-            emptyTitleTv.setText(hasKey ? "Waiting for Student PCs" : "Step 1: Generate Your Master Key");
+            emptyTitleTv.setText(hasKey ? "Waiting for Student PCs" : "Generate Your Master Key");
             emptyBodyTv.setText(hasKey
-                    ? "1) Import your exported .amuranauth file on each Student PC.\n2) Tap 'Scan Class Wi-Fi' above (or add a Cross-ISP Relay URL under Student Key)."
-                    : "Go to 'Student Key & Cross-ISP' -> tap 'Generate Key' -> tap 'Export Student Key' -> import that file on Student PCs.");
+                    ? "Import " + mgr.getClient().getIdentity().keyName + ".amuranauth on each Student PC, then tap Scan at top right."
+                    : "Go to Key & Cross-ISP -> tap Generate Key -> tap Export .amuranauth -> import on Student PC.");
             emptyActionBtn.setVisibility(hasKey ? View.GONE : View.VISIBLE);
             return;
         }
@@ -503,13 +458,22 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
 
     private TileHolder createTileHolder(AmuranMasterClient.AgentState st) {
         TileHolder th = new TileHolder();
-        th.card = AmuranUiKit.makeCard(this);
+        th.card = new LinearLayout(this);
+        th.card.setOrientation(LinearLayout.VERTICAL);
+        th.card.setBackground(AmuranUiKit.boxBg(AmuranUiKit.PANEL2, AmuranUiKit.BORDER, 16, this));
+        th.card.setElevation(AmuranUiKit.dp(this, 5));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardLp.bottomMargin = AmuranUiKit.dp(this, 12);
+        th.card.setLayoutParams(cardLp);
 
+        // Edge-to-edge 16:9 Screen Frame with translucent overlay badges
+        final String agentId = st.id;
         FrameLayout screenWrap = new FrameLayout(this);
-        screenWrap.setBackground(AmuranUiKit.boxBg(0xFF040705, AmuranUiKit.BORDER, 8, this));
-        LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, AmuranUiKit.dp(this, 180));
-        swLp.bottomMargin = AmuranUiKit.dp(this, 10);
+        screenWrap.setBackgroundColor(0xFF040806);
+        int widthPx = getResources().getDisplayMetrics().widthPixels - AmuranUiKit.dp(this, 26);
+        int h169 = Math.max(AmuranUiKit.dp(this, 185), Math.round(widthPx * 9f / 16f));
+        screenWrap.setOnClickListener(v -> openCinemaView(agentId));
 
         th.thumb = new ImageView(this);
         th.thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -517,94 +481,92 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         th.placeholderTv = new TextView(this);
-        th.placeholderTv.setText("Awaiting encrypted screen...");
+        th.placeholderTv.setText("Connecting encrypted stream...");
         th.placeholderTv.setTextColor(AmuranUiKit.MUTED);
         th.placeholderTv.setTextSize(12);
         th.placeholderTv.setGravity(Gravity.CENTER);
         screenWrap.addView(th.placeholderTv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        th.card.addView(screenWrap, swLp);
+        th.liveOverlayPill = AmuranUiKit.makeBadge(this, "LIVE · E2EE", "overlay_ok");
+        FrameLayout.LayoutParams loLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        loLp.setMargins(AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 10), 0, 0);
+        screenWrap.addView(th.liveOverlayPill, loLp);
 
+        th.ipOverlayPill = AmuranUiKit.makeBadge(this, "", "overlay");
+        FrameLayout.LayoutParams ipLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        ipLp.setMargins(0, AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 10), 0);
+        screenWrap.addView(th.ipOverlayPill, ipLp);
+
+        th.card.addView(screenWrap, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, h169));
+
+        // Clean single-row footer matching approved preview
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setPadding(AmuranUiKit.dp(this, 14), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 14), AmuranUiKit.dp(this, 11));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
         th.titleTv = new TextView(this);
-        th.titleTv.setTextColor(AmuranUiKit.TEXT);
-        th.titleTv.setTextSize(15.5f);
+        th.titleTv.setTextColor(0xFFFFFFFF);
+        th.titleTv.setTextSize(14);
         th.titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        th.card.addView(th.titleTv);
+        th.metaTv = AmuranUiKit.makeMutedText(this, "", 11.5f);
+        textCol.addView(th.titleTv);
+        textCol.addView(th.metaTv);
+        foot.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        th.metaTv = AmuranUiKit.makeMutedText(this, "", 12);
-        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        mLp.bottomMargin = AmuranUiKit.dp(this, 8);
-        th.card.addView(th.metaTv, mLp);
+        Button watchBtn = AmuranUiKit.makePillAction(this, "Watch", "primary", v -> openCinemaView(agentId));
+        LinearLayout.LayoutParams wLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wLp.rightMargin = AmuranUiKit.dp(this, 6);
+        foot.addView(watchBtn, wLp);
 
-        LinearLayout pillRow = new LinearLayout(this);
-        pillRow.setOrientation(LinearLayout.HORIZONTAL);
-        th.onlinePill = AmuranUiKit.makeBadge(this, "ONLINE", "ok");
-        th.e2eePill = AmuranUiKit.makeBadge(this, "E2EE · VIEW ONLY", "ok");
-        LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        p1.rightMargin = AmuranUiKit.dp(this, 6);
-        pillRow.addView(th.onlinePill, p1);
-        pillRow.addView(th.e2eePill);
-        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        prLp.bottomMargin = AmuranUiKit.dp(this, 10);
-        th.card.addView(pillRow, prLp);
+        Button stopBtn = AmuranUiKit.makePillAction(this, "Stop", "danger", v -> confirmStopStudent(agentId));
+        foot.addView(stopBtn);
 
-        final String agentId = st.id;
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button viewBtn = AmuranUiKit.makeButton(this, "View Live Screen", true, v -> {
-            Intent it = new Intent(MainActivity.this, RemoteViewActivity.class);
-            it.putExtra(RemoteViewActivity.EXTRA_AGENT_ID, agentId);
-            startActivity(it);
-        });
-        Button stopBtn = AmuranUiKit.makeButton(this, "Stop Student", false, v -> confirmStopStudent(agentId));
-        stopBtn.setTextColor(0xFFFCA5A5);
-        stopBtn.setBackground(AmuranUiKit.boxBg(0xFF281214, 0xFF6B2428, 9, this));
-        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        vLp.rightMargin = AmuranUiKit.dp(this, 8);
-        btnRow.addView(viewBtn, vLp);
-        btnRow.addView(stopBtn);
-        th.card.addView(btnRow);
+        th.card.addView(foot);
         return th;
     }
 
-    private void confirmStopStudent(final String agentId) {
-        AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
-        String label = (st != null && !st.hostname.isEmpty()) ? st.hostname : agentId;
-        new AlertDialog.Builder(this)
-                .setTitle("Stop Student Monitoring")
-                .setMessage("Stop background monitoring service on " + label + "?\n\nNote: It will stop running until started again on that PC.")
-                .setPositiveButton("Stop Student", (d, w) -> {
-                    mgr.getClient().stopStudentAgent(agentId);
-                    Toast.makeText(this, "Sent E2EE stop command to " + label, Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+    private void openCinemaView(String agentId) {
+        Intent it = new Intent(MainActivity.this, RemoteViewActivity.class);
+        it.putExtra(RemoteViewActivity.EXTRA_AGENT_ID, agentId);
+        startActivity(it);
     }
 
     private void updateTileHolderMetadata(TileHolder th, AmuranMasterClient.AgentState st) {
         th.titleTv.setText((st.hostname.isEmpty() ? st.id : st.hostname) + " · " + st.username);
-        th.metaTv.setText(st.os + " · " + st.location + " · " + (st.localIp.isEmpty() ? st.tailscaleIp : st.localIp)
-                + " · " + st.connectionMode.toUpperCase());
-        th.onlinePill.setText(st.online ? "ONLINE" : "OFFLINE");
-        AmuranUiKit.styleBadge(this, th.onlinePill, st.online ? "ok" : "warn");
+        String net = st.connectionMode.toUpperCase();
+        String ipShown = !st.localIp.isEmpty() ? st.localIp : (!st.tailscaleIp.isEmpty() ? st.tailscaleIp : net);
+        th.ipOverlayPill.setText(ipShown);
+        th.ipOverlayPill.setVisibility(ipShown.isEmpty() ? View.GONE : View.VISIBLE);
 
         if (st.monitoringPaused) {
-            th.e2eePill.setText("PAUSED (BOTH MODE)");
-            AmuranUiKit.styleBadge(this, th.e2eePill, "warn");
+            th.liveOverlayPill.setText("PAUSED");
+            AmuranUiKit.styleBadge(this, th.liveOverlayPill, "warn");
+            th.metaTv.setText("Paused by Student (Both Mode)");
+            th.metaTv.setTextColor(AmuranUiKit.WARN);
             th.thumb.setImageDrawable(null);
-            th.placeholderTv.setText("Screen Sharing Paused by Student");
+            th.placeholderTv.setText("Screen Sharing Paused (Both Mode)");
             th.placeholderTv.setVisibility(View.VISIBLE);
-        } else if (!st.appVersion.isEmpty() && AmuranMasterClient.isLegacyVersionBelow21(st.appVersion)) {
-            th.e2eePill.setText("UPDATE ADVISED (<2.1) · VIEW ONLY");
-            AmuranUiKit.styleBadge(this, th.e2eePill, "warn");
+        } else if (!st.online) {
+            th.liveOverlayPill.setText("OFFLINE");
+            AmuranUiKit.styleBadge(this, th.liveOverlayPill, "warn");
+            th.metaTv.setText(st.location + " · Offline");
+            th.metaTv.setTextColor(AmuranUiKit.MUTED);
         } else {
-            th.e2eePill.setText(st.e2eeActive ? "E2EE · VIEW ONLY" : "PAIRING");
-            AmuranUiKit.styleBadge(this, th.e2eePill, st.e2eeActive ? "ok" : "neutral");
+            boolean oldVer = !st.appVersion.isEmpty() && AmuranMasterClient.isLegacyVersionBelow21(st.appVersion);
+            th.liveOverlayPill.setText(oldVer ? "UPDATE <2.1" : (st.e2eeActive ? "LIVE · E2EE" : "PAIRING"));
+            AmuranUiKit.styleBadge(this, th.liveOverlayPill, oldVer ? "warn" : (st.e2eeActive ? "overlay_ok" : "overlay"));
+            th.metaTv.setText(st.location + " · AES-256-GCM · " + net);
+            th.metaTv.setTextColor(AmuranUiKit.MUTED);
             if (st.latestJpeg == null || st.latestJpeg.length == 0) {
-                th.placeholderTv.setText("Awaiting encrypted screen...");
+                th.placeholderTv.setText("Awaiting encrypted stream...");
                 th.placeholderTv.setVisibility(View.VISIBLE);
             }
         }
@@ -622,7 +584,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         if (st.monitoringPaused || st.latestJpeg == null || st.latestJpeg.length == 0) return;
 
         long now = System.currentTimeMillis();
-        if (now - th.lastDecodedAt < 250) return; // Keep grid smooth without saturating UI
+        if (now - th.lastDecodedAt < 180) return;
         th.lastDecodedAt = now;
 
         final byte[] jpeg = st.latestJpeg;
@@ -640,13 +602,27 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         });
     }
 
+    private void confirmStopStudent(final String agentId) {
+        AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
+        String label = (st != null && !st.hostname.isEmpty()) ? st.hostname : agentId;
+        new AlertDialog.Builder(this)
+                .setTitle("Stop Student Monitoring")
+                .setMessage("Stop background monitoring service on " + label + "?\n\nIt will remain stopped until restarted on that PC.")
+                .setPositiveButton("Stop Student", (d, w) -> {
+                    mgr.getClient().stopStudentAgent(agentId);
+                    Toast.makeText(this, "Sent E2EE stop command to " + label, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void saveRelayAndConnect() {
         String rUrl = relayUrlInput.getText().toString().trim();
         AmuranCrypto.MasterBundle id = mgr.getClient().getIdentity();
         String roomId = id != null ? id.roomId : "";
         String roomSecret = id != null ? id.roomSecret : "";
         mgr.saveTransportSettings(rUrl, roomId, roomSecret);
-        Toast.makeText(this, rUrl.isEmpty() ? "Cleared Relay URL (LAN mode)" : "Connecting to Cross-ISP Relay...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, rUrl.isEmpty() ? "Switched to Wi-Fi LAN mode" : "Connecting to Cross-ISP Relay...", Toast.LENGTH_SHORT).show();
         refreshHeaderBadges();
     }
 
@@ -668,7 +644,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
                 int code = conn.getResponseCode();
                 conn.disconnect();
                 runOnUiThread(() -> relayTestStatusView.setText(code == 200
-                        ? "Relay Reachable (HTTP 200 OK)! Tap Save & Connect Relay."
+                        ? "Relay Reachable (HTTP 200 OK)! Tap Connect Relay."
                         : ("Relay responded with HTTP " + code)));
             } catch (Exception ex) {
                 runOnUiThread(() -> relayTestStatusView.setText("Unreachable: " + ex.getMessage()));
@@ -700,7 +676,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
                 b.relayUrl = rUrl;
                 mgr.applyAndSaveBundle(b);
                 runOnUiThread(() -> {
-                    Toast.makeText(this, "Generated Master Key: " + b.keyName + ". Now tap 'Export Student Key'.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "Generated Master Key: " + b.keyName + ". Tap Export .amuranauth.", Toast.LENGTH_LONG).show();
                     refreshAllUi();
                 });
             } catch (Exception ex) {
@@ -712,7 +688,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
     private void exportOnboardingDoc() {
         AmuranCrypto.MasterBundle id = mgr.getClient().getIdentity();
         if (id == null || id.privateKeyPem.isEmpty()) {
-            Toast.makeText(this, "Tap 'Generate Key' first", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Tap Generate Key first", Toast.LENGTH_SHORT).show();
             return;
         }
         String rUrl = relayUrlInput.getText().toString().trim();
@@ -748,7 +724,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         if (requestCode == REQ_EXPORT_AUTH) {
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os != null) os.write(pendingOnboardingJson.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, "Saved Student Key (.amuranauth)! Import it on Student PCs.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Saved .amuranauth key! Import it on Student PCs.", Toast.LENGTH_LONG).show();
             } catch (Exception ex) {
                 Toast.makeText(this, "Save failed: " + ex.getMessage(), Toast.LENGTH_LONG).show();
             }
@@ -780,7 +756,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
             Map<String, Object> peek = MiniJson.parseObject(trimmed);
             if (!MiniJson.str(peek, "format").contains("master") && trimmed.contains("authorized_masters")
                     && MiniJson.str(peek, "private_key_pem").isEmpty()) {
-                Toast.makeText(this, "That is a Student .amuranauth file. Use Generate Key -> Export Student Key here.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "That is a Student .amuranauth file. Use Generate Key -> Export .amuranauth here.", Toast.LENGTH_LONG).show();
                 return;
             }
             AmuranCrypto.MasterBundle b = AmuranCrypto.parseMasterBundle(trimmed, password);

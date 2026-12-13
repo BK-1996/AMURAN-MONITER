@@ -132,51 +132,51 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
             return true;
         });
 
+        LinearLayout topHudWrap = new LinearLayout(this);
+        topHudWrap.setOrientation(LinearLayout.VERTICAL);
+        topHudWrap.setPadding(AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 10), 0);
+
         LinearLayout topHud = new LinearLayout(this);
         topHud.setOrientation(LinearLayout.HORIZONTAL);
         topHud.setGravity(Gravity.CENTER_VERTICAL);
-        topHud.setBackgroundColor(0xD9050A08);
-        topHud.setPadding(AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 8), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 8));
+        topHud.setBackground(AmuranUiKit.boxBg(0xD8050A08, 0x33FFFFFF, 16, this));
+        topHud.setPadding(AmuranUiKit.dp(this, 12), AmuranUiKit.dp(this, 8), AmuranUiKit.dp(this, 10), AmuranUiKit.dp(this, 8));
 
         LinearLayout infoCol = new LinearLayout(this);
         infoCol.setOrientation(LinearLayout.VERTICAL);
         titleView = new TextView(this);
-        titleView.setTextColor(AmuranUiKit.TEXT);
-        titleView.setTextSize(13.5f);
+        titleView.setTextColor(0xFFFFFFFF);
+        titleView.setTextSize(13);
         titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         metaView = new TextView(this);
-        metaView.setTextColor(AmuranUiKit.MUTED);
+        metaView.setTextColor(0xFF34D399);
         metaView.setTextSize(10.5f);
         infoCol.addView(titleView);
         infoCol.addView(metaView);
         topHud.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView viewOnlyPill = AmuranUiKit.makeBadge(this, "VIEW ONLY", "ok");
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        pillLp.rightMargin = AmuranUiKit.dp(this, 6);
-        topHud.addView(viewOnlyPill, pillLp);
-
-        rotateBtn = AmuranUiKit.makeButton(this, "Landscape", false, v -> toggleOrientation());
+        rotateBtn = AmuranUiKit.makePillAction(this, "Rotate", "primary", v -> toggleOrientation());
         LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         rotLp.rightMargin = AmuranUiKit.dp(this, 6);
         topHud.addView(rotateBtn, rotLp);
 
-        View saveBtn = AmuranUiKit.makeButton(this, "Snap", false, v -> startSaveSnapshot());
+        View saveBtn = AmuranUiKit.makePillAction(this, "Snap", "normal", v -> startSaveSnapshot());
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         btnLp.rightMargin = AmuranUiKit.dp(this, 6);
         topHud.addView(saveBtn, btnLp);
 
-        topHud.addView(AmuranUiKit.makeButton(this, "Close", false, v -> finish()));
+        topHud.addView(AmuranUiKit.makePillAction(this, "Back", "normal", v -> finish()));
 
-        root.addView(topHud, new FrameLayout.LayoutParams(
+        topHudWrap.addView(topHud, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        root.addView(topHudWrap, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
         setContentView(root);
         isLandscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        rotateBtn.setText(isLandscape ? "Portrait" : "Landscape");
+        rotateBtn.setText(isLandscape ? "Portrait" : "Rotate");
         renderCurrentFrame();
     }
 
