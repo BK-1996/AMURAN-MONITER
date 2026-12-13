@@ -39,7 +39,7 @@ jobs:
           go build -ldflags="-s -w" -o "..\$p\bin\amuran-cli.exe" .\cmd\amuran-cli
           go build -ldflags="-s -w -H windowsgui" -o "..\$p\AMURAN-Monitor.exe" .\cmd\amuran-launcher
           go build -ldflags="-s -w -H windowsgui" -o "..\$p\AMURAN-Configurator.exe" .\cmd\amuran-configurator
-          go build -ldflags="-s -w" -o "..\$p\amuran-uninstall.exe" .\cmd\amuran-uninstall
+          go build -ldflags="-s -w -H windowsgui" -o "..\$p\amuran-uninstall.exe" .\cmd\amuran-uninstall
           go build -ldflags="-s -w -H windowsgui" -o "..\AMURAN-Monitor-Setup.exe" .\cmd\amuran-setup
           Copy-Item "..\$p\bin\amuran-agent.exe" "..\amuran-agent.exe" -Force
 

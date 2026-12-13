@@ -236,6 +236,7 @@ func main() {
 	}
 	if role != "master" {
 		_ = os.Remove(*cfgPath)
+		_ = os.Remove(filepath.Join(filepath.Dir(*cfgPath), "enrolled-key.amuranauth"))
 	}
 	fmt.Println("  [-] Stopped background AMURAN services & removed startup registration")
 

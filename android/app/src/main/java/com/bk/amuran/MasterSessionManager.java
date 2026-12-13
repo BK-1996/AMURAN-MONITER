@@ -2,13 +2,24 @@ package com.bk.amuran;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
 import com.bk.amuran.core.AmuranCrypto;
 import com.bk.amuran.core.AmuranMasterClient;
+import com.bk.amuran.core.MiniJson;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Holds the shared Android Master session cleanly across MainActivity and RemoteViewActivity.
@@ -23,6 +34,9 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<AmuranMasterClient.Observer> listeners = new CopyOnWriteArraySet<>();
     private final AmuranMasterClient client;
+    private final ExecutorService bgExec = Executors.newSingleThreadExecutor();
+    private boolean sawInitialNetwork = false;
+    private Runnable networkRefreshTask;
 
     private String lastError = "";
 
@@ -35,7 +49,62 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
             prefs.edit().putString("master_id", savedId).apply();
         }
         this.client = new AmuranMasterClient(savedId, this);
+        this.networkRefreshTask = () -> {
+            client.onNetworkChanged();
+            if (client.getIdentity() != null) {
+                reconnectKnownLanHosts();
+                bgExec.execute(client::scanLanAgentsSync);
+            }
+        };
         restoreSavedConfig();
+        registerNetworkMonitor();
+    }
+
+    private void registerNetworkMonitor() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    if (!sawInitialNetwork) {
+                        sawInitialNetwork = true;
+                        return;
+                    }
+                    mainHandler.removeCallbacks(networkRefreshTask);
+                    mainHandler.postDelayed(networkRefreshTask, 450);
+                }
+
+                @Override
+                public void onLost(Network network) {
+                    mainHandler.removeCallbacks(networkRefreshTask);
+                    mainHandler.postDelayed(networkRefreshTask, 450);
+                }
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private File identityBackupFile() {
+        return new File(appCtx.getFilesDir(), "amuran_master_identity.amuranmaster");
+    }
+
+    private void saveIdentityBackupFile(AmuranCrypto.MasterBundle b, String effRelay) {
+        if (b == null || b.privateKeyPem == null || b.privateKeyPem.isEmpty()) return;
+        try {
+            Map<String, Object> doc = new LinkedHashMap<>();
+            doc.put("format", "amuran-master-v1");
+            doc.put("key_name", b.keyName);
+            doc.put("private_key_pem", b.privateKeyPem);
+            doc.put("public_key_pem", b.publicKeyPem);
+            doc.put("fingerprint", b.fingerprint);
+            doc.put("room_id", b.roomId);
+            doc.put("room_secret", b.roomSecret);
+            doc.put("relay_url", effRelay != null ? effRelay : "");
+            doc.put("location", b.location != null ? b.location : "Lab-01");
+            try (FileOutputStream fos = new FileOutputStream(identityBackupFile())) {
+                fos.write(MiniJson.stringify(doc).getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) {}
     }
 
     public static synchronized MasterSessionManager get(Context ctx) {
@@ -71,6 +140,24 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
         String relayUrl = prefs.getString("relay_url", "");
         String location = prefs.getString("location", "Lab-01");
 
+        if (privPem.isEmpty() && identityBackupFile().exists()) {
+            try (FileInputStream fis = new FileInputStream(identityBackupFile())) {
+                byte[] buf = new byte[(int) Math.min(256 * 1024, identityBackupFile().length())];
+                int n = fis.read(buf);
+                if (n > 0) {
+                    AmuranCrypto.MasterBundle fb = AmuranCrypto.parseMasterBundle(new String(buf, 0, n, StandardCharsets.UTF_8), "");
+                    keyName = fb.keyName;
+                    privPem = fb.privateKeyPem;
+                    pubPem = fb.publicKeyPem;
+                    fp = fb.fingerprint;
+                    roomId = fb.roomId;
+                    roomSecret = fb.roomSecret;
+                    if (relayUrl.isEmpty()) relayUrl = fb.relayUrl;
+                    location = fb.location;
+                }
+            } catch (Exception ignored) {}
+        }
+
         if (!privPem.isEmpty()) {
             AmuranCrypto.MasterBundle b = new AmuranCrypto.MasterBundle();
             b.keyName = keyName.isEmpty() ? "master" : keyName;
@@ -88,6 +175,24 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
         if (!relayUrl.isEmpty() || !roomId.isEmpty()) {
             client.configureTransport(relayUrl, roomId, roomSecret);
         }
+        if (privPem.isEmpty() && identityBackupFile().exists()) {
+            try (FileInputStream fis = new FileInputStream(identityBackupFile())) {
+                byte[] buf = new byte[(int) Math.min(256 * 1024, identityBackupFile().length())];
+                int n = fis.read(buf);
+                if (n > 0) {
+                    AmuranCrypto.MasterBundle fb = AmuranCrypto.parseMasterBundle(new String(buf, 0, n, StandardCharsets.UTF_8), "");
+                    keyName = fb.keyName;
+                    privPem = fb.privateKeyPem;
+                    pubPem = fb.publicKeyPem;
+                    fp = fb.fingerprint;
+                    roomId = fb.roomId;
+                    roomSecret = fb.roomSecret;
+                    if (relayUrl.isEmpty()) relayUrl = fb.relayUrl;
+                    location = fb.location;
+                }
+            } catch (Exception ignored) {}
+        }
+
         if (!privPem.isEmpty()) {
             client.startRelayLoop();
             reconnectKnownLanHosts();
@@ -132,6 +237,7 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
                 .putString("relay_url", effRelay)
                 .putString("location", b.location)
                 .apply();
+        saveIdentityBackupFile(b, effRelay);
         client.configureTransport(effRelay, b.roomId, b.roomSecret);
         client.startRelayLoop();
     }
@@ -143,6 +249,8 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
                 .putString("room_secret", roomSecret != null ? roomSecret.trim() : "")
                 .apply();
         client.configureTransport(relayUrl, roomId, roomSecret);
+        AmuranCrypto.MasterBundle cur = client.getIdentity();
+        if (cur != null) saveIdentityBackupFile(cur, relayUrl);
         client.startRelayLoop();
     }
 

@@ -170,8 +170,14 @@ func main() {
 			b, err := json.MarshalIndent(doc, "", "  ")
 			must(err)
 			must(os.WriteFile(pos[2], b, 0644))
+			fpShort := doc.Fingerprint
+			if len(fpShort) > 16 {
+				fpShort = fpShort[:16] + "..."
+			} else if fpShort == "" {
+				fpShort = "(encrypted)"
+			}
 			fmt.Printf("Created %s onboarding document %s (key=%s, mode=%s, transport=%s, protected=%v, relay=%s, fp=%s)\n",
-				doc.Format, pos[2], doc.KeyName, doc.NetworkMode, doc.PreferredTransport, doc.PasswordProtected, doc.RelayURL, doc.Fingerprint[:16]+"...")
+				doc.Format, pos[2], doc.KeyName, doc.NetworkMode, doc.PreferredTransport, doc.PasswordProtected, doc.RelayURL, fpShort)
 		case "inspect":
 			if len(pos) < 1 {
 				fatalf("usage: doc inspect <file.amuranauth> [-password pw]")

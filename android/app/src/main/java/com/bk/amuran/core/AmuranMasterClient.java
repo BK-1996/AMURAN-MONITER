@@ -96,6 +96,7 @@ public final class AmuranMasterClient {
     private volatile String relayUrl = "";
     private volatile String customRoomId = "";
     private volatile String customRoomSecret = "";
+    private volatile String activeWatchAgentId = "";
     private volatile boolean running = false;
     private volatile boolean relayConnected = false;
 
@@ -243,7 +244,7 @@ public final class AmuranMasterClient {
                     }
                 }
                 if (running) {
-                    try { Thread.sleep(1500); } catch (InterruptedException ignored) { break; }
+                    try { Thread.sleep(400); } catch (InterruptedException ignored) { break; }
                 }
             }
         }, "AmuranRelayLoop");
@@ -256,6 +257,30 @@ public final class AmuranMasterClient {
         if (c != null) {
             ioExec.execute(() -> c.close("reconfigure"));
         }
+    }
+
+    /**
+     * Called when the Android device changes network (e.g. Wi-Fi <-> Mobile Data).
+     * Verifies open LAN sockets, cleanly falls back to Cross-ISP Relay, and resumes live watching.
+     */
+    public void onNetworkChanged() {
+        ioExec.execute(() -> {
+            lastAuthAttemptAt.clear();
+            for (Map.Entry<String, SimpleWsClient> e : new ArrayList<>(lanConns.entrySet())) {
+                SimpleWsClient c = e.getValue();
+                if (c != null && !c.tryPingNow()) {
+                    lanConns.remove(e.getKey(), c);
+                    sessionsByAgent.remove(e.getKey());
+                }
+            }
+            SimpleWsClient rc = relayConn;
+            if (rc != null) {
+                rc.close("network_changed");
+            }
+            if (!relayUrl.isEmpty() && identity != null) {
+                startRelayLoop();
+            }
+        });
     }
 
     public List<Map<String, Object>> scanLanAgentsSync() {
@@ -449,6 +474,11 @@ public final class AmuranMasterClient {
      * Requests or stops live view-only screen stream for the given agent (FeatureRemoteView).
      */
     public void requestRemoteView(String agentId, boolean start) {
+        if (start && agentId != null && !agentId.isEmpty()) {
+            activeWatchAgentId = agentId;
+        } else if (!start && agentId != null && agentId.equals(activeWatchAgentId)) {
+            activeWatchAgentId = "";
+        }
         sendViewOnlyFeature(agentId, FEATURE_REMOTE_VIEW, start ? "start" : "stop");
     }
 
@@ -695,6 +725,9 @@ public final class AmuranMasterClient {
                     st.e2eeActive = true;
                     st.online = true;
                     st.role = MiniJson.str(payload, "role");
+                    if (from.equals(activeWatchAgentId)) {
+                        sendViewOnlyFeatureNow(from, FEATURE_REMOTE_VIEW, "start");
+                    }
                     if (observer != null) observer.onAgentsChanged();
                     break;
                 }

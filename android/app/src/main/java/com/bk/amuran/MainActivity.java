@@ -638,6 +638,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         bgExec.execute(() -> {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = 2;
+            opts.inPreferredConfig = Bitmap.Config.RGB_565;
             Bitmap bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, opts);
             if (bmp != null) {
                 runOnUiThread(() -> {

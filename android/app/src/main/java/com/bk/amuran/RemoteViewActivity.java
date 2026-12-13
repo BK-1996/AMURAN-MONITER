@@ -61,6 +61,9 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     private final ExecutorService decodeExec = Executors.newSingleThreadExecutor();
     private final AtomicReference<byte[]> pendingJpeg = new AtomicReference<>();
     private final AtomicBoolean decodeScheduled = new AtomicBoolean(false);
+    private Bitmap reusableBitmap;
+    private int lastFrameW = 0;
+    private int lastFrameH = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -307,11 +310,29 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
             while (true) {
                 byte[] bytes = pendingJpeg.getAndSet(null);
                 if (bytes == null) break;
-                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                opts.inMutable = true;
+                if (reusableBitmap != null && !reusableBitmap.isRecycled()) {
+                    opts.inBitmap = reusableBitmap;
+                }
+                Bitmap bmp;
+                try {
+                    bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                } catch (IllegalArgumentException mismatch) {
+                    // Resolution changed via adaptive bitrate; allocate clean bitmap for new size
+                    opts.inBitmap = null;
+                    bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                }
                 if (bmp != null) {
+                    reusableBitmap = bmp;
+                    final Bitmap finalBmp = bmp;
                     runOnUiThread(() -> {
-                        imageView.setImageBitmap(bmp);
-                        if (!matrixInitialized) {
+                        boolean dimsChanged = (finalBmp.getWidth() != lastFrameW || finalBmp.getHeight() != lastFrameH);
+                        lastFrameW = finalBmp.getWidth();
+                        lastFrameH = finalBmp.getHeight();
+                        imageView.setImageBitmap(finalBmp);
+                        if (!matrixInitialized || dimsChanged) {
                             imageView.post(this::resetFitMatrix);
                         } else {
                             imageView.setImageMatrix(viewMatrix);

@@ -61,7 +61,7 @@ public final class SimpleWsClient {
             ssl.startHandshake();
             s = ssl;
         }
-        s.setSoTimeout(25000);
+        s.setSoTimeout(10000);
         this.socket = s;
         this.in = new BufferedInputStream(s.getInputStream(), 65536);
         this.out = s.getOutputStream();
@@ -98,9 +98,13 @@ public final class SimpleWsClient {
         pingScheduler = Executors.newSingleThreadScheduledExecutor();
         pingScheduler.scheduleAtFixedRate(() -> {
             if (!closed) {
-                try { sendFrame(0x09, new byte[0]); } catch (IOException ignored) {}
+                try {
+                    sendFrame(0x09, new byte[0]);
+                } catch (IOException ex) {
+                    close("ping_failed");
+                }
             }
-        }, 5, 5, TimeUnit.SECONDS);
+        }, 3, 3, TimeUnit.SECONDS);
 
         if (listener != null) listener.onOpen(this);
 
@@ -115,6 +119,17 @@ public final class SimpleWsClient {
 
     public void sendText(String text) throws IOException {
         sendFrame(0x01, text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public boolean tryPingNow() {
+        if (!isOpen()) return false;
+        try {
+            sendFrame(0x09, new byte[0]);
+            return true;
+        } catch (IOException ex) {
+            close("network_lost");
+            return false;
+        }
     }
 
     public void close(String reason) {

@@ -258,12 +258,29 @@ public final class MiniJson {
 
     private String readString() {
         pos++; // opening '"'
-        StringBuilder sb = new StringBuilder();
-        while (pos < src.length()) {
+        int start = pos;
+        int len = src.length();
+        while (pos < len) {
+            char c = src.charAt(pos);
+            if (c == '"') {
+                String fast = src.substring(start, pos);
+                pos++;
+                return fast;
+            }
+            if (c == '\\') {
+                break;
+            }
+            pos++;
+        }
+        StringBuilder sb = new StringBuilder(Math.max(16, (pos - start) + 32));
+        if (pos > start) {
+            sb.append(src, start, pos);
+        }
+        while (pos < len) {
             char c = src.charAt(pos++);
             if (c == '"') return sb.toString();
             if (c == '\\') {
-                if (pos >= src.length()) throw new IllegalArgumentException("Unterminated escape");
+                if (pos >= len) throw new IllegalArgumentException("Unterminated escape");
                 char e = src.charAt(pos++);
                 switch (e) {
                     case '"': sb.append('"'); break;
@@ -275,7 +292,7 @@ public final class MiniJson {
                     case 'r': sb.append('\r'); break;
                     case 't': sb.append('\t'); break;
                     case 'u':
-                        if (pos + 4 > src.length()) throw new IllegalArgumentException("Invalid \\u escape");
+                        if (pos + 4 > len) throw new IllegalArgumentException("Invalid \\u escape");
                         sb.append((char) Integer.parseInt(src.substring(pos, pos + 4), 16));
                         pos += 4;
                         break;

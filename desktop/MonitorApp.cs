@@ -272,9 +272,14 @@ namespace AmuranDesktop
 
         private readonly Dictionary<string, Dictionary<string, object>> _agents = new Dictionary<string, Dictionary<string, object>>();
         private readonly Dictionary<string, BitmapImage> _frames = new Dictionary<string, BitmapImage>();
+        private readonly Dictionary<string, BitmapImage> _pendingUiFrames = new Dictionary<string, BitmapImage>();
+        private readonly object _frameCoalesceLock = new object();
+        private int _frameFlushPending = 0;
         private readonly HashSet<string> _selected = new HashSet<string>();
         private readonly Dictionary<string, Border> _cardMap = new Dictionary<string, Border>();
         private readonly HashSet<string> _seenPermIds = new HashSet<string>();
+        private System.Windows.Forms.NotifyIcon _trayIcon;
+        private bool _trayHintShown = false;
 
         private string _locationFilter = "ALL";
         private double _cardWidth = 300;
@@ -533,6 +538,72 @@ namespace AmuranDesktop
                 StartWsLoop();
                 try { await _api.PostJson("/api/computers/scan", new Dictionary<string, object>()); } catch { }
             };
+
+            SetupTrayIcon();
+        }
+
+        private void SetupTrayIcon()
+        {
+            try
+            {
+                string icoPath = System.IO.Path.Combine(_baseDir, "ui", "assets", "amuran.ico");
+                System.Drawing.Icon trayIco = File.Exists(icoPath)
+                    ? new System.Drawing.Icon(icoPath)
+                    : System.Drawing.SystemIcons.Application;
+                var menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add("Open AMURAN Monitor", null, (s, e) => RestoreFromTray());
+                menu.Items.Add("Open Configurator", null, (s, e) => Dispatcher.BeginInvoke(new Action(OpenConfiguratorApp)));
+                if (_role == "both")
+                {
+                    menu.Items.Add("Toggle Pause Sharing (Both Mode)", null, (s, e) => Dispatcher.BeginInvoke(new Action(async () => await ToggleQuickBothPauseAsync())));
+                }
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                menu.Items.Add("Exit AMURAN Monitor", null, (s, e) => Dispatcher.BeginInvoke(new Action(() => Close())));
+
+                _trayIcon = new System.Windows.Forms.NotifyIcon
+                {
+                    Icon = trayIco,
+                    Text = "AMURAN Monitor — Master Console",
+                    Visible = true,
+                    ContextMenuStrip = menu
+                };
+                _trayIcon.DoubleClick += (s, e) => RestoreFromTray();
+            }
+            catch { }
+
+            StateChanged += (s, e) =>
+            {
+                if (WindowState == WindowState.Minimized && _trayIcon != null)
+                {
+                    ShowInTaskbar = false;
+                    Hide();
+                    if (!_trayHintShown)
+                    {
+                        _trayHintShown = true;
+                        try { _trayIcon.ShowBalloonTip(2000, "AMURAN Monitor", "Minimized to system tray. Double-click icon to restore.", System.Windows.Forms.ToolTipIcon.Info); } catch { }
+                    }
+                }
+            };
+            Closed += (s, e) =>
+            {
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                    _trayIcon = null;
+                }
+            };
+        }
+
+        private void RestoreFromTray()
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                Show();
+                ShowInTaskbar = true;
+                WindowState = WindowState.Normal;
+                Activate();
+            }));
         }
 
         public static Button MakeDropdownButton(string iconData, string text, string kind, KeyValuePair<string, Action>[] items)
@@ -958,23 +1029,44 @@ namespace AmuranDesktop
                     string aid = ApiClient.Str(payload, "agent_id");
                     string b64 = ApiClient.Str(payload, "data_b64");
                     if (string.IsNullOrEmpty(b64)) return;
-                    // Decode and Freeze JPEG on background thread so WPF UI thread stays 30fps smooth
+                    // Decode & Freeze JPEG on background thread with latest-frame coalescing so WPF never backlogs
                     var bmp = NativeUI.DecodeJpegBytes(Convert.FromBase64String(b64));
                     if (bmp == null) return;
-                    Dispatcher.BeginInvoke(new Action(() =>
+                    lock (_frameCoalesceLock)
                     {
-                        Dictionary<string, object> ag;
-                        if (_agents.TryGetValue(aid, out ag) && ApiClient.Bool(ag, "monitoring_paused", false)) return;
-                        _frames[aid] = bmp;
-                        UpdateCardImage(aid, bmp);
-                        if (_remoteWin != null && _remoteWin.AgentId == aid) _remoteWin.SetFrame(bmp);
-                    }));
+                        _pendingUiFrames[aid] = bmp;
+                    }
+                    if (Interlocked.CompareExchange(ref _frameFlushPending, 1, 0) == 0)
+                    {
+                        Dispatcher.BeginInvoke(new Action(FlushPendingFramesOnUi), System.Windows.Threading.DispatcherPriority.Render);
+                    }
                     return;
                 }
 
                 Dispatcher.BeginInvoke(new Action(() => HandleWsUiEnvelope(typ, payload)));
             }
             catch { }
+        }
+
+        private void FlushPendingFramesOnUi()
+        {
+            Dictionary<string, BitmapImage> batch;
+            lock (_frameCoalesceLock)
+            {
+                batch = new Dictionary<string, BitmapImage>(_pendingUiFrames);
+                _pendingUiFrames.Clear();
+                Interlocked.Exchange(ref _frameFlushPending, 0);
+            }
+            foreach (var kv in batch)
+            {
+                string aid = kv.Key;
+                var bmp = kv.Value;
+                Dictionary<string, object> ag;
+                if (_agents.TryGetValue(aid, out ag) && ApiClient.Bool(ag, "monitoring_paused", false)) continue;
+                _frames[aid] = bmp;
+                UpdateCardImage(aid, bmp);
+                if (_remoteWin != null && _remoteWin.AgentId == aid) _remoteWin.SetFrame(bmp);
+            }
         }
 
         private void HandleWsUiEnvelope(string typ, Dictionary<string, object> payload)
@@ -1451,6 +1543,7 @@ namespace AmuranDesktop
         private readonly StackPanel _tsLinkHost;
         private bool _showPw;
         private string _selectedFilePath = "";
+        private System.Windows.Forms.NotifyIcon _trayIcon;
 
         public StudentWindow(string baseDir, int agentPort)
         {
@@ -1557,6 +1650,55 @@ namespace AmuranDesktop
             timer.Tick += async (s, e) => await PollHealthAsync();
             timer.Start();
             Loaded += async (s, e) => await PollHealthAsync();
+
+            try
+            {
+                string icoPath = System.IO.Path.Combine(baseDir, "ui", "assets", "amuran.ico");
+                System.Drawing.Icon trayIco = File.Exists(icoPath)
+                    ? new System.Drawing.Icon(icoPath)
+                    : System.Drawing.SystemIcons.Application;
+                var menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add("Open AMURAN Student", null, (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    Show();
+                    ShowInTaskbar = true;
+                    WindowState = WindowState.Normal;
+                    Activate();
+                })));
+                menu.Items.Add("Hide to Tray", null, (s, e) => Dispatcher.BeginInvoke(new Action(() => { WindowState = WindowState.Minimized; })));
+                _trayIcon = new System.Windows.Forms.NotifyIcon
+                {
+                    Icon = trayIco,
+                    Text = "AMURAN Monitor — Student PC",
+                    Visible = true,
+                    ContextMenuStrip = menu
+                };
+                _trayIcon.DoubleClick += (s, e) => Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    Show();
+                    ShowInTaskbar = true;
+                    WindowState = WindowState.Normal;
+                    Activate();
+                }));
+            }
+            catch { }
+            StateChanged += (s, e) =>
+            {
+                if (WindowState == WindowState.Minimized && _trayIcon != null)
+                {
+                    ShowInTaskbar = false;
+                    Hide();
+                }
+            };
+            Closed += (s, e) =>
+            {
+                if (_trayIcon != null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                    _trayIcon = null;
+                }
+            };
         }
 
         private void BrowseFile()

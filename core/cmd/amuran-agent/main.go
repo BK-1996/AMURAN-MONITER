@@ -89,6 +89,54 @@ func configPath() string {
 	return filepath.Join(home, ".amuran-monitor", "agent-config.json")
 }
 
+func enrolledKeyPath() string {
+	return filepath.Join(filepath.Dir(configPath()), "enrolled-key.amuranauth")
+}
+
+func saveEnrolledKeyDoc(cfg AgentConfig) {
+	if len(cfg.AuthorizedMasters) == 0 && cfg.KeyName == "" {
+		return
+	}
+	pubPEM := ""
+	if len(cfg.AuthorizedMasters) > 0 {
+		pubPEM = cfg.AuthorizedMasters[0].PublicKeyPEM
+	}
+	if pubPEM == "" && cfg.KeyName != "" {
+		ks := crypto.NewKeyStore(crypto.DefaultKeyStoreDir())
+		if pub, err := ks.LoadPublicKey(cfg.KeyName); err == nil {
+			if b, err := crypto.EncodePublicKeyPEM(pub); err == nil {
+				pubPEM = string(b)
+			}
+		}
+	}
+	if pubPEM == "" {
+		return
+	}
+	doc := crypto.OnboardingDocument{
+		Version:            3,
+		Format:             "amuran-auth-v3",
+		KeyName:            cfg.KeyName,
+		Location:           cfg.Location,
+		NetworkMode:        cfg.NetworkMode,
+		PreferredTransport: cfg.PreferredTransport,
+		AutoConnect:        true,
+		PasswordProtected:  false,
+		PublicKeyPEM:       pubPEM,
+		Fingerprint:        cfg.Fingerprint,
+		RoomID:             cfg.RoomID,
+		RoomSecret:         cfg.RoomSecret,
+		AuthorizedMasters:  cfg.AuthorizedMasters,
+		RelayURL:           cfg.RelayURL,
+		AdminHashB64:       cfg.AdminHashB64,
+		CreatedAt:          time.Now().UTC().Format(time.RFC3339),
+	}
+	p := enrolledKeyPath()
+	_ = os.MkdirAll(filepath.Dir(p), 0755)
+	if b, err := json.MarshalIndent(doc, "", "  "); err == nil {
+		_ = os.WriteFile(p, b, 0600)
+	}
+}
+
 func loadConfig() AgentConfig {
 	cfg := AgentConfig{
 		Location:           "Classroom",
@@ -388,6 +436,7 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
 	cfgCopy := a.cfg
 	a.mu.Unlock()
 	_ = saveConfig(cfgCopy)
+	saveEnrolledKeyDoc(cfgCopy)
 	a.reloadAuthorizedKeys()
 	a.registerStartupIfConfigured()
 	select {
@@ -629,6 +678,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 		lastHash := uint64(0)
 		var lastSentAt time.Time
 		adaptiveLevel := 0
+		fastStreak := 0
 
 		for {
 			select {
@@ -713,14 +763,19 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 							a.sendEncrypted(s, "frame", frameJSON)
 						}
 						sendDur := time.Since(sendT0)
-						if sendDur > 110*time.Millisecond || len(jpegBytes) > 110*1024 {
+						if sendDur > 150*time.Millisecond || len(jpegBytes) > 190*1024 {
+							fastStreak = 0
 							if adaptiveLevel < 3 {
 								adaptiveLevel++
 							}
-						} else if sendDur < 45*time.Millisecond && len(jpegBytes) < 65*1024 {
-							if adaptiveLevel > 0 {
+						} else if sendDur < 55*time.Millisecond && len(jpegBytes) < 110*1024 {
+							fastStreak++
+							if fastStreak >= 6 && adaptiveLevel > 0 {
 								adaptiveLevel--
+								fastStreak = 0
 							}
+						} else {
+							fastStreak = 0
 						}
 					}
 				}
@@ -1189,12 +1244,15 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		_ = saveConfig(cfgCopy)
 		a.reloadAuthorizedKeys()
 		if len(kept) == 0 {
+			_ = os.Remove(enrolledKeyPath())
 			_ = win32.RemoveStartupRunKey("AMURANAgent")
 			_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
 			_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
 			if rc != nil {
 				_ = rc.Close()
 			}
+		} else {
+			saveEnrolledKeyDoc(cfgCopy)
 		}
 		a.broadcastHeartbeatToSessions()
 
@@ -1209,6 +1267,7 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		rc := a.relayConn
 		a.mu.Unlock()
 		_ = saveConfig(cfgCopy)
+		saveEnrolledKeyDoc(cfgCopy)
 		log.Printf("[amuran-agent] switched network_mode=%s by %s", mode, s.KeyName)
 		if mode == "lan_only" && rc != nil {
 			_ = rc.Close()
@@ -1719,6 +1778,7 @@ func main() {
 			Fingerprint:  info.Fingerprint,
 		})
 		_ = saveConfig(rt.cfg)
+		saveEnrolledKeyDoc(rt.cfg)
 		rt.mu.Unlock()
 		rt.reloadAuthorizedKeys()
 		rt.registerStartupIfConfigured()
@@ -1745,6 +1805,7 @@ func main() {
 			Fingerprint:  info.Fingerprint,
 		})
 		_ = saveConfig(rt.cfg)
+		saveEnrolledKeyDoc(rt.cfg)
 		rt.mu.Unlock()
 		rt.reloadAuthorizedKeys()
 	}
@@ -1784,7 +1845,24 @@ func main() {
 	hasKeys := len(rt.authKeys) > 0
 	rt.mu.Unlock()
 
-	// Normal-user auto-onboarding before backgrounding if unconfigured
+	// Auto self-import from dedicated enrolled-key.amuranauth (persists across reboots/reinstalls/cross-ISP until Master unpairs)
+	if !hasKeys && *importDoc == "" && *importPEM == "" && !rt.cfg.MasterStopped {
+		if b, err := os.ReadFile(enrolledKeyPath()); err == nil {
+			if err := rt.applyOnboardingDoc(b, ""); err == nil {
+				log.Printf("[amuran-agent] auto-imported saved key file: %s (relay=%s)", enrolledKeyPath(), rt.cfg.RelayURL)
+				hasKeys = len(rt.authKeys) > 0
+			}
+		}
+	} else if hasKeys && !rt.cfg.MasterStopped {
+		if _, err := os.Stat(enrolledKeyPath()); err != nil {
+			rt.mu.RLock()
+			cfgSnap := rt.cfg
+			rt.mu.RUnlock()
+			saveEnrolledKeyDoc(cfgSnap)
+		}
+	}
+
+	// Normal-user auto-onboarding before backgrounding if still unconfigured
 	if !hasKeys && *importDoc == "" && *importPEM == "" {
 		if nearby := autoFindOnboardingNearby(); nearby != "" {
 			if b, err := os.ReadFile(nearby); err == nil {
