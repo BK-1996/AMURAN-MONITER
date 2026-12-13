@@ -61,6 +61,7 @@ namespace AmuranDesktop
 
         // Both Mode
         private TextBlock _bothStatusText;
+        private Button _bothStartBtn;
         private CheckBox _bothCont, _bothPause, _bothRemote;
         private PasswordBox _bothDocPw;
         private TextBox _bothDocPwPlain;
@@ -614,8 +615,12 @@ namespace AmuranDesktop
                 FontSize = 12,
                 Margin = new Thickness(0, 0, 0, 10)
             });
-            _bothStatusText = new TextBlock { Text = "Checking local endpoint...", Foreground = Theme.Text, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 10) };
+            _bothStatusText = new TextBlock { Text = "Checking local endpoint...", Foreground = Theme.Text, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 8) };
             inner.Children.Add(_bothStatusText);
+            _bothStartBtn = NativeUI.MakeButton(Icons.Play, "Start / Resume Local Student Agent", "primary", async (s, e) => await StartLocalBothAgentAsync());
+            _bothStartBtn.Visibility = Visibility.Collapsed;
+            _bothStartBtn.Margin = new Thickness(0, 0, 0, 10);
+            inner.Children.Add(_bothStartBtn);
             _bothCont = NativeUI.MakeCheckBox("Allow Continuous Screen Monitoring by Parent Master", true);
             _bothPause = NativeUI.MakeCheckBox("Pause Screen Sharing to Parent Master", false);
             _bothRemote = NativeUI.MakeCheckBox("Allow Parent Master Remote Control (Mouse, Keyboard, Apps)", true);
@@ -1099,13 +1104,23 @@ namespace AmuranDesktop
             if (!ApiClient.Bool(d, "agent_online", false))
             {
                 _bothStatusText.Text = ApiClient.Str(d, "error", "Local Student Agent is not running yet.");
+                _bothStartBtn.Visibility = Visibility.Visible;
                 return;
             }
+            _bothStartBtn.Visibility = Visibility.Collapsed;
             int activeM = (d.ContainsKey("active_masters") && d["active_masters"] is ArrayList) ? ((ArrayList)d["active_masters"]).Count : 0;
             _bothStatusText.Text = string.Format("Local Endpoint: {0} | Parent Key: {1} | Active Parent Masters: {2}", ApiClient.Str(d, "hostname"), ApiClient.Str(d, "key_name", "None"), activeM);
             _bothCont.IsChecked = ApiClient.Bool(d, "continuous_monitor", true);
             _bothPause.IsChecked = ApiClient.Bool(d, "monitoring_paused", false);
             _bothRemote.IsChecked = ApiClient.Bool(d, "allow_remote_control", true);
+        }
+
+        private async Task StartLocalBothAgentAsync()
+        {
+            ShowToast("Starting local Student Agent on port 12100...");
+            var d = await _api.PostJson("/api/both-start", new Dictionary<string, object>());
+            ShowToast(ApiClient.Bool(d, "ok", false) ? "Local Student Agent is now running!" : ApiClient.Str(d, "error", "Failed to start local agent"));
+            await LoadBothPrivacyAsync();
         }
 
         private async Task SaveBothPrivacyAsync()

@@ -631,13 +631,18 @@ namespace AmuranDesktop
                 }
             }
 
-            // If Both role, ensure local Student Agent is also running
+            // If Both role, ensure local Student Agent is also running (clear prior MasterStopped if launched from desktop UI)
             if (ReadInstallRole(baseDir) == "both" && !IsPortOpen(12100))
             {
                 string agentExe = Path.Combine(binDir, "amuran-agent.exe");
                 if (File.Exists(agentExe))
                 {
-                    StartHidden(agentExe, "--background --no-prompt --role both");
+                    StartHidden(agentExe, "--background --resume --no-prompt --role both");
+                    for (int i = 0; i < 20; i++)
+                    {
+                        if (IsPortOpen(12100)) break;
+                        System.Threading.Thread.Sleep(150);
+                    }
                 }
             }
             return masterPort;
@@ -648,7 +653,7 @@ namespace AmuranDesktop
             string agentExe = Path.Combine(baseDir, "bin", "amuran-agent.exe");
             if (!IsPortOpen(12100) && File.Exists(agentExe))
             {
-                StartHidden(agentExe, "--background --no-prompt --role student");
+                StartHidden(agentExe, "--background --resume --no-prompt --role student");
                 for (int i = 0; i < 30; i++)
                 {
                     if (IsPortOpen(12100)) break;

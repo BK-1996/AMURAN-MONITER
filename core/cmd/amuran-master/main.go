@@ -799,6 +799,41 @@ func scanLANAgents() []map[string]interface{} {
 	return found
 }
 
+func ensureLocalBothAgent(agentPort int) error {
+	if agentPort == 0 {
+		agentPort = 12100
+	}
+	cl := &http.Client{Timeout: 600 * time.Millisecond}
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", agentPort)
+	if r, err := cl.Get(healthURL); err == nil {
+		_ = r.Body.Close()
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	agentExe := filepath.Join(filepath.Dir(self), "amuran-agent.exe")
+	if _, err := os.Stat(agentExe); err != nil {
+		return fmt.Errorf("amuran-agent.exe not found next to master: %w", err)
+	}
+	args := []string{"--background", "--resume", "--no-prompt", "--role", "both"}
+	if agentPort != 12100 {
+		args = append(args, "--listen", fmt.Sprintf(":%d", agentPort))
+	}
+	if err := win32.LaunchHiddenDetached(agentExe, args...); err != nil {
+		return err
+	}
+	for i := 0; i < 24; i++ {
+		if r, err := cl.Get(healthURL); err == nil {
+			_ = r.Body.Close()
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return fmt.Errorf("timed out waiting for local student agent on port %d", agentPort)
+}
+
 func detectLocalTailscaleIP() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -1590,6 +1625,7 @@ func main() {
 			return
 		}
 		if r.Method == "POST" {
+			_ = ensureLocalBothAgent(agentPort)
 			bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 16*1024))
 			resp, err := cl.Post(base+"/privacy", "application/json", strings.NewReader(string(bodyBytes)))
 			if err != nil {
@@ -1605,6 +1641,24 @@ func main() {
 		writeJSON(w, 405, map[string]string{"error": "GET or POST required"})
 	})
 
+	mux.HandleFunc("/api/both-start", func(w http.ResponseWriter, r *http.Request) {
+		if ms.installRole != "both" {
+			writeJSON(w, 403, map[string]interface{}{"ok": false, "error": "Only available in Both mode"})
+			return
+		}
+		ms.mu.RLock()
+		agentPort := ms.cfg.DefaultAgentPort
+		ms.mu.RUnlock()
+		if agentPort == 0 {
+			agentPort = 12100
+		}
+		if err := ensureLocalBothAgent(agentPort); err != nil {
+			writeJSON(w, 500, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "agent_online": true})
+	})
+
 	mux.HandleFunc("/api/both-import", func(w http.ResponseWriter, r *http.Request) {
 		if ms.installRole != "both" {
 			writeJSON(w, 403, map[string]interface{}{"ok": false, "error": "Only available in Both mode"})
@@ -1615,6 +1669,10 @@ func main() {
 		ms.mu.RUnlock()
 		if agentPort == 0 {
 			agentPort = 12100
+		}
+		if err := ensureLocalBothAgent(agentPort); err != nil {
+			writeJSON(w, 502, map[string]interface{}{"ok": false, "error": "Could not start Local Student Agent: " + err.Error()})
+			return
 		}
 		bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 2*1024*1024))
 		cl := &http.Client{Timeout: 10 * time.Second}

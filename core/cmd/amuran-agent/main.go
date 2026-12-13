@@ -1720,11 +1720,16 @@ func main() {
 	watchdog := flag.Bool("watchdog", false, "Run supervised background watchdog loop restarting unexpected exits")
 	guardian := flag.Bool("guardian", false, "Run independent 10s recovery tier restarting watchdog/worker if force-killed")
 	worker := flag.Bool("worker", false, "Internal supervised worker mode")
+	resume := flag.Bool("resume", false, "Clear prior MasterStopped state and resume agent monitoring")
 	noStartup := flag.Bool("no-startup", false, "Do not register Windows HKCU Run startup entry")
 	flag.Parse()
 
 	ks := crypto.NewKeyStore(crypto.DefaultKeyStoreDir())
 	cfg := loadConfig()
+	if *resume && cfg.MasterStopped {
+		cfg.MasterStopped = false
+		_ = saveConfig(cfg)
+	}
 	rt := newAgentRuntime(cfg, ks)
 	rt.noStartup = *noStartup
 
