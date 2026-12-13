@@ -362,7 +362,7 @@ $btnNext.Add_Click({
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 60
         }
-        $outTxt = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()
+        $outTxt = ($p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()) -replace "(?<!`r)`n", "`r`n"
         $logBox.AppendText($outTxt)
         if ($p.ExitCode -ne 0) {
             $pb.Style = 'Blocks'; $pb.Value = 0
@@ -375,7 +375,7 @@ $btnNext.Add_Click({
             if (Test-Path $agentExe) {
                 $ap = New-Object System.Diagnostics.ProcessStartInfo
                 $ap.FileName = $agentExe
-                $ap.Arguments = "--background --no-prompt --role $role"
+                $ap.Arguments = "--background --resume --no-prompt --role $role"
                 $ap.UseShellExecute = $false
                 $ap.CreateNoWindow = $true
                 [void][System.Diagnostics.Process]::Start($ap)

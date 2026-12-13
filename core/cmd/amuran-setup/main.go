@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 )
 
 //go:embed all:payload
@@ -64,6 +65,36 @@ func shouldIncludeForRole(relSlash, role string) bool {
 	return true
 }
 
+func stopRunningInstallProcesses(installDir string) {
+	absDir, err := filepath.Abs(installDir)
+	if err != nil {
+		absDir = installDir
+	}
+	escapedDir := strings.ReplaceAll(absDir, "'", "''")
+	psCmd := fmt.Sprintf(`Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('%s', [System.StringComparison]::OrdinalIgnoreCase) -and $_.ProcessId -ne %d } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
+		escapedDir, os.Getpid())
+	_ = hiddenCmd("powershell", "-NoProfile", "-Command", psCmd).Run()
+	time.Sleep(450 * time.Millisecond)
+}
+
+func writeFileRetry(target string, data []byte) error {
+	var lastErr error
+	for attempt := 0; attempt < 6; attempt++ {
+		if err := os.WriteFile(target, data, 0755); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if attempt == 2 {
+			// On Windows, a recently exited process may linger slightly; moving aside clears the path
+			_ = os.Remove(target + ".old")
+			_ = os.Rename(target, target+".old")
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return lastErr
+}
+
 func installFiles(installDir, role string, noShortcut bool) error {
 	role = normalizeRole(role)
 	fmt.Println("================================================================")
@@ -78,6 +109,7 @@ func installFiles(installDir, role string, noShortcut bool) error {
 	if err := os.MkdirAll(installDir, 0755); err != nil {
 		return fmt.Errorf("failed to create install directory: %w", err)
 	}
+	stopRunningInstallProcesses(installDir)
 
 	var hashes []string
 	count := 0
@@ -105,7 +137,7 @@ func installFiles(installDir, role string, noShortcut bool) error {
 		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, data, 0755); err != nil {
+		if err := writeFileRetry(target, data); err != nil {
 			return err
 		}
 		sum := sha256.Sum256(data)
