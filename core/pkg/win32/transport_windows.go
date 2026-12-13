@@ -72,9 +72,9 @@ func InstallWingetPackage(pkgID string) (string, error) {
 }
 
 func OpenAMURANFirewallPorts() {
-	ps := `New-NetFirewallRule -DisplayName "AMURAN Relay (TCP 8443)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -ErrorAction SilentlyContinue | Out-Null; ` +
-		`New-NetFirewallRule -DisplayName "AMURAN Student (TCP 12100)" -Direction Inbound -Protocol TCP -LocalPort 12100 -Action Allow -ErrorAction SilentlyContinue | Out-Null; ` +
-		`New-NetFirewallRule -DisplayName "AMURAN Discovery (UDP 12101)" -Direction Inbound -Protocol UDP -LocalPort 12101 -Action Allow -ErrorAction SilentlyContinue | Out-Null`
+	ps := `New-NetFirewallRule -DisplayName "AMURAN Relay (TCP 8443)" -Direction Inbound -Protocol TCP -LocalPort 8443 -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null; ` +
+		`New-NetFirewallRule -DisplayName "AMURAN Student (TCP 12100)" -Direction Inbound -Protocol TCP -LocalPort 12100 -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null; ` +
+		`New-NetFirewallRule -DisplayName "AMURAN Discovery (UDP 12101)" -Direction Inbound -Protocol UDP -LocalPort 12101 -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null`
 	_ = HiddenCmd("powershell", "-NoProfile", "-Command", ps).Run()
 }
 

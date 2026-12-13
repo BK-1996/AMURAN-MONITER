@@ -1,10 +1,15 @@
 package com.bk.amuran.core;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
+import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
@@ -18,8 +23,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -28,14 +35,14 @@ import javax.crypto.spec.SecretKeySpec;
  *
  * Strictly View-Only by architecture:
  *  - Role is always Master (never registers as a Student agent).
- *  - Only FeatureRemoteView (a18e545b-1321-4d4e-ac34-adc421c6e9c8) and
- *    FeatureScreenshot (d5ee3aac-2a87-4d05-b827-0c20344490bd) exist in this client.
+ *  - Supports FeatureRemoteView, FeatureScreenshot, and Master FeatureStopAgent.
  *  - Zero remote mouse/keyboard/lock/power/app/file control APIs exist or can be sent.
  */
 public final class AmuranMasterClient {
 
     public static final String FEATURE_REMOTE_VIEW = "a18e545b-1321-4d4e-ac34-adc421c6e9c8";
     public static final String FEATURE_SCREENSHOT = "d5ee3aac-2a87-4d05-b827-0c20344490bd";
+    public static final String FEATURE_STOP_AGENT = "c8e12a90-4a11-4f5c-b9e2-119988776601";
 
     public interface Observer {
         void onRelayStatusChanged(boolean connected, String detail);
@@ -58,6 +65,7 @@ public final class AmuranMasterClient {
         public boolean e2eeActive = false;
         public boolean monitoringPaused = false;
         public String role = "";
+        public String appVersion = "";
         public int screenWidth = 0;
         public int screenHeight = 0;
         public byte[] latestJpeg = null;
@@ -235,9 +243,11 @@ public final class AmuranMasterClient {
     public List<Map<String, Object>> scanLanAgentsSync() {
         List<Map<String, Object>> found = new ArrayList<>();
         Map<String, Boolean> seen = new ConcurrentHashMap<>();
+        List<String> subnetBases = new ArrayList<>();
+        List<String> selfIps = new ArrayList<>();
         try (DatagramSocket sock = new DatagramSocket()) {
             sock.setBroadcast(true);
-            sock.setSoTimeout(1100);
+            sock.setSoTimeout(1300);
             byte[] probe = "AMURAN_DISCOVER".getBytes(StandardCharsets.US_ASCII);
             try {
                 sock.send(new DatagramPacket(probe, probe.length, InetAddress.getByName("255.255.255.255"), 12101));
@@ -249,6 +259,16 @@ public final class AmuranMasterClient {
                     NetworkInterface iface = ifaces.nextElement();
                     if (!iface.isUp() || iface.isLoopback()) continue;
                     for (InterfaceAddress ia : iface.getInterfaceAddresses()) {
+                        InetAddress addr = ia.getAddress();
+                        if (addr instanceof Inet4Address) {
+                            byte[] rawIp = addr.getAddress();
+                            String ipStr = addr.getHostAddress();
+                            selfIps.add(ipStr);
+                            if (!((rawIp[0] & 0xFF) == 100 && (rawIp[1] & 0xFF) >= 64 && (rawIp[1] & 0xFF) <= 127)) {
+                                String base = (rawIp[0] & 0xFF) + "." + (rawIp[1] & 0xFF) + "." + (rawIp[2] & 0xFF) + ".";
+                                if (!subnetBases.contains(base)) subnetBases.add(base);
+                            }
+                        }
                         InetAddress bcast = ia.getBroadcast();
                         if (bcast != null) {
                             try {
@@ -259,8 +279,50 @@ public final class AmuranMasterClient {
                 }
             } catch (Exception ignored) {}
 
+            // Parallel /24 unicast sweep (UDP :12101 + HTTP :12100/health fallback) for Wi-Fi routers that drop broadcasts
+            if (!subnetBases.isEmpty()) {
+                ExecutorService probePool = Executors.newFixedThreadPool(32);
+                CountDownLatch sweepLatch = new CountDownLatch(subnetBases.size() * 254);
+                for (String base : subnetBases) {
+                    for (int host = 1; host <= 254; host++) {
+                        final String targetIp = base + host;
+                        probePool.execute(() -> {
+                            try {
+                                if (selfIps.contains(targetIp)) return;
+                                try {
+                                    sock.send(new DatagramPacket(probe, probe.length, InetAddress.getByName(targetIp), 12101));
+                                } catch (Exception ignored) {}
+                                try {
+                                    URL u = new URL("http://" + targetIp + ":12100/health");
+                                    HttpURLConnection hc = (HttpURLConnection) u.openConnection();
+                                    hc.setConnectTimeout(360);
+                                    hc.setReadTimeout(360);
+                                    if (hc.getResponseCode() == 200) {
+                                        String json = readSmallStream(hc.getInputStream());
+                                        Map<String, Object> info = MiniJson.parseObject(json);
+                                        String aid = MiniJson.str(info, "id");
+                                        if (!aid.isEmpty() && seen.putIfAbsent(aid, Boolean.TRUE) == null) {
+                                            info.put("agent_id", aid);
+                                            info.put("host", targetIp);
+                                            info.put("port", 12100);
+                                            synchronized (found) { found.add(info); }
+                                            connectLanAgent(aid, targetIp, 12100);
+                                        }
+                                    }
+                                    hc.disconnect();
+                                } catch (Exception ignored) {}
+                            } finally {
+                                sweepLatch.countDown();
+                            }
+                        });
+                    }
+                }
+                try { sweepLatch.await(1600, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
+                probePool.shutdownNow();
+            }
+
             byte[] buf = new byte[2048];
-            long deadline = System.currentTimeMillis() + 1200;
+            long deadline = System.currentTimeMillis() + 900;
             while (System.currentTimeMillis() < deadline) {
                 try {
                     DatagramPacket pkt = new DatagramPacket(buf, buf.length);
@@ -270,7 +332,7 @@ public final class AmuranMasterClient {
                     String aid = MiniJson.str(beacon, "agent_id");
                     if (!aid.isEmpty() && seen.putIfAbsent(aid, Boolean.TRUE) == null) {
                         beacon.put("host", pkt.getAddress().getHostAddress());
-                        found.add(beacon);
+                        synchronized (found) { found.add(beacon); }
                         int port = MiniJson.numInt(beacon, "port", 12100);
                         connectLanAgent(aid, pkt.getAddress().getHostAddress(), port);
                     }
@@ -282,6 +344,14 @@ public final class AmuranMasterClient {
             if (observer != null) observer.onError("LAN scan error: " + ex.getMessage());
         }
         return found;
+    }
+
+    private static String readSmallStream(InputStream is) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = is.read(buf)) >= 0) baos.write(buf, 0, n);
+        return new String(baos.toByteArray(), StandardCharsets.UTF_8);
     }
 
     public void connectLanAgent(String agentIdHint, String host, int port) {
@@ -299,7 +369,11 @@ public final class AmuranMasterClient {
                     public void onOpen(SimpleWsClient client) {
                         lanConns.put(key, client);
                         try {
-                            sendEnvelope(client, "auth_request", agentIdHint != null ? agentIdHint : "", "", null);
+                            String aidTarget = agentIdHint != null ? agentIdHint : "";
+                            if (aidTarget.isEmpty() || !sessionsByAgent.containsKey(aidTarget)) {
+                                if (!aidTarget.isEmpty()) lastAuthAttemptAt.put(aidTarget, System.currentTimeMillis());
+                                sendEnvelope(client, "auth_request", aidTarget, "", null);
+                            }
                         } catch (Exception ignored) {}
                     }
 
@@ -349,9 +423,31 @@ public final class AmuranMasterClient {
         sendViewOnlyFeature(agentId, FEATURE_SCREENSHOT, "trigger");
     }
 
+    /**
+     * Stops Student monitoring cleanly on the selected endpoint (FeatureStopAgent).
+     */
+    public void stopStudentAgent(String agentId) {
+        sendViewOnlyFeature(agentId, FEATURE_STOP_AGENT, "start");
+    }
+
+    public static boolean isLegacyVersionBelow21(String ver) {
+        if (ver == null || ver.trim().isEmpty()) return true;
+        try {
+            String clean = ver.trim().replaceFirst("^[vV]", "").split("-")[0];
+            String[] parts = clean.split("\\.");
+            int maj = parts.length > 0 ? Integer.parseInt(parts[0]) : 0;
+            int min = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
+            return (maj < 2) || (maj == 2 && min < 1);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private void sendViewOnlyFeature(String agentId, String featureUid, String action) {
-        if (!FEATURE_REMOTE_VIEW.equals(featureUid) && !FEATURE_SCREENSHOT.equals(featureUid)) {
-            return; // Enforce View-Only contract
+        if (!FEATURE_REMOTE_VIEW.equals(featureUid)
+                && !FEATURE_SCREENSHOT.equals(featureUid)
+                && !FEATURE_STOP_AGENT.equals(featureUid)) {
+            return; // Enforce View-Only + Stop Agent contract (zero remote control)
         }
         ioExec.execute(() -> {
             try {
@@ -424,6 +520,7 @@ public final class AmuranMasterClient {
                     st.connectionMode = !MiniJson.str(payload, "connection_mode").isEmpty()
                             ? MiniJson.str(payload, "connection_mode") : mode;
                     st.keyName = MiniJson.str(payload, "key_name");
+                    st.appVersion = MiniJson.str(payload, "app_version");
                     st.online = MiniJson.bool(payload, "online", true);
                     st.e2eeActive = MiniJson.bool(payload, "e2ee_active", false);
                     st.monitoringPaused = MiniJson.bool(payload, "monitoring_paused", false);

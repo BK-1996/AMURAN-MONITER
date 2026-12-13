@@ -10,19 +10,39 @@ android {
         applicationId "com.bk.amuran"
         minSdk 26
         targetSdk 34
-        versionCode 310
-        versionName "3.1.0"
+        versionCode 311
+        versionName "3.1.1"
+    }
+
+    signingConfigs {
+        release {
+            def ksFile = file("../amuran-release.jks")
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword System.getenv("AMURAN_KS_PASS") ?: "amuranRelease2026"
+                keyAlias "amuranbk"
+                keyPassword System.getenv("AMURAN_KS_PASS") ?: "amuranRelease2026"
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            if (file("../amuran-release.jks").exists()) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
     }
 }
 

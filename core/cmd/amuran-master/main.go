@@ -698,10 +698,23 @@ func scanLANAgents() []map[string]interface{} {
 				if dst, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:12101", bIP.String())); err == nil {
 					_, _ = pc.WriteTo([]byte("AMURAN_DISCOVER"), dst)
 				}
+				// Unicast sweep across /24 so Student PCs are still found if router drops UDP broadcast
+				if !(ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127) {
+					baseIP := ip4.Mask(net.CIDRMask(24, 32))
+					for hostIdx := 1; hostIdx <= 254; hostIdx++ {
+						if byte(hostIdx) == ip4[3] {
+							continue
+						}
+						targetIP := fmt.Sprintf("%d.%d.%d.%d:12101", baseIP[0], baseIP[1], baseIP[2], hostIdx)
+						if dst, err := net.ResolveUDPAddr("udp4", targetIP); err == nil {
+							_, _ = pc.WriteTo([]byte("AMURAN_DISCOVER"), dst)
+						}
+					}
+				}
 			}
 		}
 	}
-	_ = pc.SetReadDeadline(time.Now().Add(1100 * time.Millisecond))
+	_ = pc.SetReadDeadline(time.Now().Add(1400 * time.Millisecond))
 
 	var found []map[string]interface{}
 	seen := map[string]bool{}
@@ -816,6 +829,7 @@ func main() {
 	cfgPath := filepath.Join(home, ".amuran-monitor", "master-config.json")
 	ms := newMasterServer(ks, cfgPath)
 	ms.installRole = detectMasterInstallRole(*uiDir)
+	go win32.OpenAMURANFirewallPorts()
 	ms.startRelayLoop()
 	ms.startReaperLoop()
 

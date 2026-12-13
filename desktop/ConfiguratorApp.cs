@@ -627,11 +627,11 @@ namespace AmuranDesktop
             inner.Children.Add(applyBtn);
 
             inner.Children.Add(new Border { Height = 1, Background = Theme.Border, Margin = new Thickness(0, 4, 0, 14) });
-            inner.Children.Add(new TextBlock { Text = "Enroll This Master Under a Parent Master (.amuranauth / .veyonauth)", FontWeight = FontWeights.Bold, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 8) });
+            inner.Children.Add(new TextBlock { Text = "Authorize Master Key (PC Master or Android Master .amuranauth / .veyonauth)", FontWeight = FontWeights.Bold, FontSize = 13.5, Margin = new Thickness(0, 0, 0, 8) });
             var bRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
-            bRow.Children.Add(NativeUI.MakeButton(Icons.Folder, "Pick Parent File...", "normal", (s, e) =>
+            bRow.Children.Add(NativeUI.MakeButton(Icons.Folder, "Pick Auth File...", "normal", (s, e) =>
             {
-                var ofd = new System.Windows.Forms.OpenFileDialog { Filter = "AMURAN & Veyon Auth (*.amuranauth;*.veyonauth)|*.amuranauth;*.veyonauth|All (*.*)|*.*" };
+                var ofd = new System.Windows.Forms.OpenFileDialog { Filter = "AMURAN & Veyon Auth (*.amuranauth;*.veyonauth;*.pem)|*.amuranauth;*.veyonauth;*.pem|All (*.*)|*.*" };
                 if (ofd.ShowDialog() == System.Windows.Forms.DialogResult.OK)
                 {
                     _bothDocPath = ofd.FileName;
@@ -652,10 +652,10 @@ namespace AmuranDesktop
                 if (_showBothPw) { _bothDocPwPlain.Text = _bothDocPw.Password; _bothDocPw.Visibility = Visibility.Collapsed; _bothDocPwPlain.Visibility = Visibility.Visible; }
                 else { _bothDocPw.Password = _bothDocPwPlain.Text; _bothDocPwPlain.Visibility = Visibility.Collapsed; _bothDocPw.Visibility = Visibility.Visible; }
             }));
-            bRow.Children.Add(NativeUI.MakeButton(Icons.Key, "Import Parent Key", "primary", async (s, e) => await ImportParentDocAsync()));
+            bRow.Children.Add(NativeUI.MakeButton(Icons.Key, "Authorize Master Key", "primary", async (s, e) => await ImportParentDocAsync()));
             inner.Children.Add(bRow);
 
-            root.Children.Add(NativeUI.MakePanelCard("Both Mode — Parent Master Link & Privacy Controls", Icons.Users, inner));
+            root.Children.Add(NativeUI.MakePanelCard("Both Mode — Monitoring Consent & Authorized Masters", Icons.Users, inner));
             _sections["both"] = root;
             return root;
         }
@@ -1125,7 +1125,7 @@ namespace AmuranDesktop
             if (string.IsNullOrEmpty(_bothDocPath) || !File.Exists(_bothDocPath)) { ShowToast("Select an .amuranauth or .veyonauth file first"); return; }
             string pw = _showBothPw ? _bothDocPwPlain.Text : _bothDocPw.Password;
             var d = await _api.PostJson("/api/both-import", new Dictionary<string, object> { { "doc", File.ReadAllText(_bothDocPath) }, { "password", pw } });
-            ShowToast(ApiClient.Bool(d, "ok", false) ? "Enrolled under Parent Master!" : ApiClient.Str(d, "error", "Import error"));
+            ShowToast(ApiClient.Bool(d, "ok", false) ? "Master key authorized! This PC can now be monitored by that Master." : ApiClient.Str(d, "error", "Import error"));
             await LoadBothPrivacyAsync();
         }
     }

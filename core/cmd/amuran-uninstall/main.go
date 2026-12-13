@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -16,6 +17,9 @@ import (
 	"amuran-monitor/pkg/crypto"
 	"amuran-monitor/pkg/win32"
 )
+
+//go:embed uninstall_wizard.ps1
+var uninstallWizardPS1 string
 
 type uninstallAgentConfig struct {
 	AuthorizedMasters []crypto.AuthorizedMaster `json:"authorized_masters"`
@@ -138,9 +142,30 @@ func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) erro
 	return fmt.Errorf("student protection active; start AMURAN Student Agent and obtain Master approval first")
 }
 
+func launchUninstallGUI(selfExe, installDir, role string) error {
+	tmpDir := filepath.Join(os.TempDir(), fmt.Sprintf("amuran-uninst-%d", os.Getpid()))
+	_ = os.MkdirAll(tmpDir, 0755)
+	icoSrc := filepath.Join(installDir, "ui", "assets", "amuran.ico")
+	logoSrc := filepath.Join(installDir, "ui", "assets", "amuran-logo.png")
+	psScript := filepath.Join(tmpDir, "uninstall_wizard.ps1")
+	if err := os.WriteFile(psScript, []byte(uninstallWizardPS1), 0600); err != nil {
+		return err
+	}
+	c := exec.Command("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", psScript)
+	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	c.Env = append(os.Environ(),
+		"AMURAN_UNINSTALL_EXE="+selfExe,
+		"AMURAN_INSTALL_DIR="+installDir,
+		"AMURAN_INSTALL_ROLE="+role,
+		"AMURAN_ICON_PATH="+icoSrc,
+		"AMURAN_LOGO_PATH="+logoSrc,
+	)
+	return c.Run()
+}
+
 func main() {
-	quiet := flag.Bool("quiet", false, "Skip confirmation prompt (Master permission still enforced)")
-	password := flag.String("password", "", "Master Import/Admin Password to authorize uninstall")
+	quiet := flag.Bool("quiet", false, "Skip confirmation/GUI wizard (for headless automation)")
+	password := flag.String("password", "", "Master Import/Admin Password to authorize Student uninstall")
 	agentURL := flag.String("agent-url", "http://127.0.0.1:12100", "Local AMURAN Student Agent URL")
 	cfgPath := flag.String("config", defaultAgentConfigPath(), "Path to agent-config.json")
 	flag.Parse()
@@ -150,13 +175,16 @@ func main() {
 		os.Exit(1)
 	}
 	installDir := filepath.Dir(self)
-
-	fmt.Println("====================================================")
-	fmt.Println("        AMURAN Monitor - Uninstaller (by BK)")
-	fmt.Println("====================================================")
-	fmt.Printf("Install directory: %s\n\n", installDir)
+	role := readInstalledRole(installDir)
 
 	if !*quiet {
+		if err := launchUninstallGUI(self, installDir, role); err == nil {
+			return
+		}
+		fmt.Println("====================================================")
+		fmt.Println("        AMURAN Monitor v3.1 - Uninstaller (by BK)")
+		fmt.Println("====================================================")
+		fmt.Printf("Install directory: %s\n\n", installDir)
 		fmt.Print("Are you sure you want to completely remove AMURAN Monitor? [y/N]: ")
 		var ans string
 		_, _ = fmt.Scanln(&ans)
@@ -167,9 +195,8 @@ func main() {
 		}
 	}
 
-	role := readInstalledRole(installDir)
-	if role == "master" {
-		fmt.Println("  [+] Master Console installation detected; no student permission required.")
+	if role == "master" || role == "both" {
+		fmt.Printf("  [+] %s installation detected; no Master permission required to uninstall.\n", strings.ToUpper(role))
 	} else {
 		fmt.Println("  [*] Checking Master permission guard...")
 		if err := verifyMasterPermission(*agentURL, *cfgPath, *password, *quiet); err != nil {

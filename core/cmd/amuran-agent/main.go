@@ -316,7 +316,7 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
 	a.mu.RLock()
 	existingHash := a.cfg.AdminHashB64
 	a.mu.RUnlock()
-	if !doc.PasswordProtected && existingHash != "" {
+	if !doc.PasswordProtected && existingHash != "" && a.effectiveRole() != "both" {
 		if password == "" || !crypto.VerifyPassword(password, existingHash) {
 			if password == "" {
 				return crypto.ErrPasswordRequired
@@ -333,8 +333,30 @@ func (a *agentRuntime) applyOnboardingDoc(data []byte, password string) error {
 	a.cfg.Fingerprint = info.Fingerprint
 	a.cfg.RoomID = doc.RoomID
 	a.cfg.RoomSecret = doc.RoomSecret
-	a.cfg.AuthorizedMasters = doc.AuthorizedMasters
+	// Merge newly authorized Master(s) with any previously imported Masters so any imported Master/Android key can monitor.
+	mergedMasters := make([]crypto.AuthorizedMaster, 0, len(doc.AuthorizedMasters)+len(a.cfg.AuthorizedMasters))
+	seenFP := make(map[string]bool)
 	for _, am := range doc.AuthorizedMasters {
+		fp := am.Fingerprint
+		if fp == "" {
+			if pub, perr := crypto.ParsePublicKeyPEM([]byte(am.PublicKeyPEM)); perr == nil {
+				fp = crypto.PublicKeyFingerprint(pub)
+				am.Fingerprint = fp
+			}
+		}
+		if fp != "" && !seenFP[fp] {
+			seenFP[fp] = true
+			mergedMasters = append(mergedMasters, am)
+		}
+	}
+	for _, old := range a.cfg.AuthorizedMasters {
+		if old.Fingerprint != "" && !seenFP[old.Fingerprint] {
+			seenFP[old.Fingerprint] = true
+			mergedMasters = append(mergedMasters, old)
+		}
+	}
+	a.cfg.AuthorizedMasters = mergedMasters
+	for _, am := range mergedMasters {
 		_, _ = a.ks.ImportPEM(am.KeyName, []byte(am.PublicKeyPEM), true)
 	}
 	if doc.RelayURL != "" {
@@ -504,6 +526,7 @@ func (a *agentRuntime) info(mode string) protocol.AgentInfo {
 		MAC:                mac,
 		KeyName:            a.cfg.KeyName,
 		KeyFingerprint:     a.cfg.Fingerprint,
+		AppVersion:         protocol.CurrentAppVersion,
 		Location:           a.cfg.Location,
 		ConnectionMode:     mode,
 		NetworkMode:        a.cfg.NetworkMode,
@@ -2077,6 +2100,7 @@ func main() {
 			return
 		}
 		log.Printf("[amuran-agent] LAN/Tailscale listener on %s (agent_id=%s)", rt.cfg.ListenAddr, rt.cfg.AgentID)
+		go win32.OpenAMURANFirewallPorts()
 		if err := http.Serve(ln, mux); err != nil {
 			log.Printf("[amuran-agent] LAN listener error: %v", err)
 		}

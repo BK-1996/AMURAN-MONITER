@@ -198,8 +198,16 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Hero stats + quick actions
+        // Hero stats + Nano Banana cyber banner + quick actions
         LinearLayout hero = AmuranUiKit.makeHeroCard(this);
+        ImageView heroBanner = new ImageView(this);
+        heroBanner.setImageResource(R.drawable.amuran_hero);
+        heroBanner.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, AmuranUiKit.dp(this, 88));
+        hbLp.bottomMargin = AmuranUiKit.dp(this, 10);
+        hero.addView(heroBanner, hbLp);
+
         LinearLayout statsRow = new LinearLayout(this);
         statsRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
@@ -544,13 +552,36 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
         th.card.addView(pillRow, prLp);
 
         final String agentId = st.id;
-        Button viewBtn = AmuranUiKit.makeButton(this, "View Live Screen (Landscape / Zoom)", true, v -> {
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button viewBtn = AmuranUiKit.makeButton(this, "View Live Screen", true, v -> {
             Intent it = new Intent(MainActivity.this, RemoteViewActivity.class);
             it.putExtra(RemoteViewActivity.EXTRA_AGENT_ID, agentId);
             startActivity(it);
         });
-        th.card.addView(viewBtn);
+        Button stopBtn = AmuranUiKit.makeButton(this, "Stop Student", false, v -> confirmStopStudent(agentId));
+        stopBtn.setTextColor(0xFFFCA5A5);
+        stopBtn.setBackground(AmuranUiKit.boxBg(0xFF281214, 0xFF6B2428, 9, this));
+        LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        vLp.rightMargin = AmuranUiKit.dp(this, 8);
+        btnRow.addView(viewBtn, vLp);
+        btnRow.addView(stopBtn);
+        th.card.addView(btnRow);
         return th;
+    }
+
+    private void confirmStopStudent(final String agentId) {
+        AmuranMasterClient.AgentState st = mgr.getClient().getAgent(agentId);
+        String label = (st != null && !st.hostname.isEmpty()) ? st.hostname : agentId;
+        new AlertDialog.Builder(this)
+                .setTitle("Stop Student Monitoring")
+                .setMessage("Stop background monitoring service on " + label + "?\n\nNote: It will stop running until started again on that PC.")
+                .setPositiveButton("Stop Student", (d, w) -> {
+                    mgr.getClient().stopStudentAgent(agentId);
+                    Toast.makeText(this, "Sent E2EE stop command to " + label, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void updateTileHolderMetadata(TileHolder th, AmuranMasterClient.AgentState st) {
@@ -566,6 +597,9 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
             th.thumb.setImageDrawable(null);
             th.placeholderTv.setText("Screen Sharing Paused by Student");
             th.placeholderTv.setVisibility(View.VISIBLE);
+        } else if (!st.appVersion.isEmpty() && AmuranMasterClient.isLegacyVersionBelow21(st.appVersion)) {
+            th.e2eePill.setText("UPDATE ADVISED (<2.1) · VIEW ONLY");
+            AmuranUiKit.styleBadge(this, th.e2eePill, "warn");
         } else {
             th.e2eePill.setText(st.e2eeActive ? "E2EE · VIEW ONLY" : "PAIRING");
             AmuranUiKit.styleBadge(this, th.e2eePill, st.e2eeActive ? "ok" : "neutral");

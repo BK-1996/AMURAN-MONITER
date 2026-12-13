@@ -721,10 +721,35 @@ func ParseOnboardingDocument(data []byte) (*OnboardingDocument, error) {
 	return ParseOnboardingDocumentWithPassword(data, "")
 }
 
-// ParseOnboardingDocumentWithPassword decrypts & validates a .veyonauth onboarding document.
+// ParseOnboardingDocumentWithPassword decrypts & validates .amuranauth, .veyonauth, v2.1-v3.1 docs, or raw RSA public PEM.
 func ParseOnboardingDocumentWithPassword(data []byte, password string) (*OnboardingDocument, error) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(string(data), "\xef\xbb\xbf"))
+	if strings.Contains(trimmed, "-----BEGIN") && strings.Contains(trimmed, "PUBLIC KEY") && !strings.HasPrefix(trimmed, "{") {
+		pub, err := ParsePublicKeyPEM([]byte(trimmed))
+		if err != nil {
+			return nil, fmt.Errorf("invalid PEM key: %w", err)
+		}
+		fp := PublicKeyFingerprint(pub)
+		normPEM, _ := EncodePublicKeyPEM(pub)
+		return &OnboardingDocument{
+			Version:     2,
+			Format:      "veyon-pem-compat",
+			KeyName:     "imported",
+			NetworkMode: "auto",
+			AutoConnect: true,
+			PublicKeyPEM: string(normPEM),
+			Fingerprint: fp,
+			RoomID:      fp,
+			AuthorizedMasters: []AuthorizedMaster{{
+				KeyName:      "imported",
+				Role:         "primary_master",
+				PublicKeyPEM: string(normPEM),
+				Fingerprint:  fp,
+			}},
+		}, nil
+	}
 	var doc OnboardingDocument
-	if err := json.Unmarshal(data, &doc); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &doc); err != nil {
 		return nil, fmt.Errorf("invalid onboarding document: %w", err)
 	}
 	if doc.NetworkMode == "" {

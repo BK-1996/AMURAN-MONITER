@@ -5,6 +5,9 @@ import "encoding/json"
 // FeatureUIDs matching Veyon's feature registry (https://github.com/veyon/veyon)
 // plus AMURAN Monitor lifecycle & network-mode extensions.
 const (
+	CurrentAppVersion    = "3.1.0"
+	MinCompatibleVersion = "2.1.0"
+
 	FeatureMonitoringMode            = "edad8259-b4ef-4ca5-90e6-f238d0fda694"
 	FeatureRemoteView                = "a18e545b-1321-4d4e-ac34-adc421c6e9c8"
 	FeatureRemoteControl             = "ca00ad68-1709-4abe-85e2-48dff6ccf8a2"
@@ -64,8 +67,9 @@ type AgentInfo struct {
 	TailscaleIP     string             `json:"tailscale_ip,omitempty"`
 	MAC             string             `json:"mac,omitempty"`
 	KeyName         string             `json:"key_name"`
-	KeyFingerprint  string             `json:"key_fingerprint"`
-	Location        string             `json:"location"`
+	KeyFingerprint     string             `json:"key_fingerprint"`
+	AppVersion         string             `json:"app_version,omitempty"`
+	Location           string             `json:"location"`
 	ConnectionMode  string             `json:"connection_mode"`
 	NetworkMode     string             `json:"network_mode,omitempty"` // "auto" | "lan_only"
 	ScreenWidth     int                `json:"screen_width"`

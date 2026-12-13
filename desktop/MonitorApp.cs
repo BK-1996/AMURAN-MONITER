@@ -658,6 +658,20 @@ namespace AmuranDesktop
             catch { }
         }
 
+        private static bool IsVersionBelow21(string ver)
+        {
+            if (string.IsNullOrEmpty(ver)) return true;
+            try
+            {
+                string clean = ver.TrimStart('v', 'V').Split('-')[0];
+                string[] parts = clean.Split('.');
+                int maj = parts.Length > 0 ? int.Parse(parts[0]) : 0;
+                int min = parts.Length > 1 ? int.Parse(parts[1]) : 0;
+                return (maj < 2) || (maj == 2 && min < 1);
+            }
+            catch { return false; }
+        }
+
         private async Task RefreshBothQuickStateAsync()
         {
             try
@@ -969,6 +983,8 @@ namespace AmuranDesktop
                 bool online = ApiClient.Bool(a, "online", false);
                 bool paused = ApiClient.Bool(a, "monitoring_paused", false);
                 bool allowCtrl = ApiClient.Bool(a, "allow_remote_control", true) && !ApiClient.Bool(a, "read_only", false);
+                string appVer = ApiClient.Str(a, "app_version", "");
+                bool legacyOld = IsVersionBelow21(appVer);
                 string netMode = ApiClient.Str(a, "network_mode", "auto") == "lan_only" ? "LAN ONLY" : "ANY NET";
                 string connMode = ApiClient.Str(a, "connection_mode", "lan").ToUpperInvariant();
                 string roleTag = ApiClient.Str(a, "install_role") == "both" ? " · BOTH" : "";
@@ -1009,9 +1025,9 @@ namespace AmuranDesktop
                 locPill.Child = new TextBlock { Text = loc + roleTag, Foreground = Theme.Muted, FontSize = 10, FontWeight = FontWeights.SemiBold };
                 screenBox.Children.Add(locPill);
 
-                string e2eeText = "AES-256-GCM" + (mastersCount > 1 ? " · " + mastersCount + " Masters" : "") + (!allowCtrl ? " · View-Only" : "");
-                var e2eePill = new Border { Background = Theme.BrushFrom("#D9050807"), BorderBrush = Theme.BrushFrom("#7010B981"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8) };
-                e2eePill.Child = new TextBlock { Text = e2eeText, Foreground = Theme.BrushFrom("#34D399"), FontSize = 10, FontWeight = FontWeights.Bold };
+                string e2eeText = (legacyOld ? "UPDATE ADVISED (<v2.1) · " : "") + "AES-256-GCM" + (mastersCount > 1 ? " · " + mastersCount + " Masters" : "") + (!allowCtrl ? " · View-Only" : "");
+                var e2eePill = new Border { Background = Theme.BrushFrom("#D9050807"), BorderBrush = Theme.BrushFrom(legacyOld ? "#F59E0B" : "#7010B981"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8) };
+                e2eePill.Child = new TextBlock { Text = e2eeText, Foreground = Theme.BrushFrom(legacyOld ? "#FBBF24" : "#34D399"), FontSize = 10, FontWeight = FontWeights.Bold };
                 screenBox.Children.Add(e2eePill);
 
                 var chk = new Border
@@ -1321,7 +1337,7 @@ namespace AmuranDesktop
             subHdr.Children.Add(kic);
             subHdr.Children.Add(new TextBlock { Text = "Import Master Key File (.amuranauth / .veyonauth)", FontWeight = FontWeights.Bold, FontSize = 13.5 });
             stack.Children.Add(subHdr);
-            stack.Children.Add(new TextBlock { Text = "Select or drop the .amuranauth (or .veyonauth) file from your teacher and enter the Import Password.", Foreground = Theme.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
+            stack.Children.Add(new TextBlock { Text = "Select the .amuranauth / .veyonauth file from your Master PC or Android app (leave password blank if none was set).", Foreground = Theme.Muted, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) });
 
             var fileRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             var pickBtn = NativeUI.MakeButton(Icons.Folder, "Browse Key File...", "normal", (s, e) => BrowseFile());
