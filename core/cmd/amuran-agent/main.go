@@ -1210,33 +1210,47 @@ func startLANDiscoveryResponder(rt *agentRuntime) {
 	}()
 }
 
+const svgBrandFavicon = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23050807' stroke='%2310B981' stroke-width='2'/%3E%3Crect x='6' y='8' width='20' height='13' rx='2' fill='none' stroke='%2310B981' stroke-width='2'/%3E%3Ccircle cx='16' cy='14.5' r='3' fill='%2310B981'/%3E%3Cpath d='M12 24h8' stroke='%2310B981' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E`
+
 // Strict Student-Only UI: ONLY shows key import + approved Tailscale permission + read-only connection indicator.
 const studentOnlyStatusHTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>AMURAN Monitor — Student Onboarding</title>
+<link rel="icon" href="` + svgBrandFavicon + `">
 <style>
 body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;padding:30px;}
-.box{max-width:500px;margin:24px auto;background:#0B110E;border:1px solid #1B2B23;border-radius:12px;padding:24px;}
-h2{margin:0 0 6px;color:#10B981;} p{color:#7F9F8E;font-size:13px;line-height:1.5;}
-.stat{padding:12px;background:#101915;border:1px solid #1B2B23;border-radius:8px;margin:14px 0;font-size:13px;}
+.box{max-width:520px;margin:20px auto;background:#0B110E;border:1px solid #1B2B23;border-radius:12px;padding:24px;box-shadow:0 12px 32px rgba(0,0,0,0.45);}
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:8px;}
+.logo{width:38px;height:38px;border-radius:9px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);display:flex;align-items:center;justify-content:center;color:#10B981;flex-shrink:0;}
+h2{margin:0;color:#ECFDF5;font-size:17px;} p{color:#7F9F8E;font-size:13px;line-height:1.5;}
+.stat{padding:12px;background:#101915;border:1px solid #1B2B23;border-radius:8px;margin:14px 0;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
 .tsbox{display:none;padding:12px;background:rgba(16,185,129,0.08);border:1px solid #10B981;border-radius:8px;margin-top:14px;font-size:13px;}
-.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(16,185,129,0.16);color:#34D399;border:1px solid rgba(16,185,129,0.35);}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(16,185,129,0.16);color:#34D399;border:1px solid rgba(16,185,129,0.35);}
 input,button{padding:9px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:8px;font-size:13px;}
-button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;}
+button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;display:inline-flex;align-items:center;gap:6px;}
+button:hover{background:#22C55E;}
+.ic{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+.pw-wrap{position:relative;display:inline-flex;align-items:center;}
+.pw-eye{position:absolute;right:6px;top:11px;background:transparent;color:#7F9F8E;padding:4px;margin:0;}
+.pw-eye:hover{background:transparent;color:#ECFDF5;}
 a{color:#34D399;}
 </style></head><body><div class="box">
-<h2>AMURAN Monitor — Student PC</h2>
-<p>Protected Classroom Endpoint (RSA-4096 + E2EE · Developer: BK)</p>
+<div class="brand">
+  <div class="logo"><svg style="width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2;" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><circle cx="12" cy="10" r="2.5"/></svg></div>
+  <div><h2>AMURAN Monitor — Student PC</h2><div style="font-size:11.5px;color:#7F9F8E;">Protected Classroom Endpoint · RSA-4096 + E2EE · Developer: BK</div></div>
+</div>
 <div id="info" class="stat">Checking status...</div>
-<h3 style="margin-bottom:6px;font-size:14px;">Import Master Key File (.amuranauth / .veyonauth)</h3>
+<h3 style="margin-bottom:6px;font-size:14px;display:flex;align-items:center;gap:6px;"><svg class="ic" style="color:#10B981;" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777z"/></svg>Import Master Key File (.amuranauth / .veyonauth)</h3>
 <p style="margin-top:0;">Select the <code>.amuranauth</code> (or <code>.veyonauth</code>) file from your teacher and enter the Import Password.</p>
 <input type="file" id="doc" accept=".amuranauth,.veyonauth,.json" style="width:100%;box-sizing:border-box;" /><br>
-<input type="password" id="pw" placeholder="Import Password" style="width:260px;" />
-<button onclick="imp()">Import &amp; Connect</button>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+  <div class="pw-wrap"><input type="password" id="pw" placeholder="Import Password" style="width:240px;padding-right:32px;" /><button class="pw-eye" type="button" onclick="var e=document.getElementById('pw');e.type=e.type==='password'?'text':'password'" title="Show/Hide Password"><svg class="ic" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+  <button onclick="imp()"><svg class="ic" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Import &amp; Connect</button>
+</div>
 <p id="msg" style="min-height:18px;color:#34D399;"></p>
 <div id="tsBox" class="tsbox">
   <b>Cross-ISP Setup Permission (Tailscale)</b>
   <p style="margin:6px 0 8px;">Your teacher configured Tailscale for cross-network monitoring. Download/connect Tailscale on this Student PC?</p>
-  <button onclick="setupTailscale()">Allow &amp; Setup Tailscale</button>
+  <button onclick="setupTailscale()"><svg class="ic" viewBox="0 0 24 24"><rect x="2" y="2" width="8" height="8" rx="2"/><rect x="14" y="2" width="8" height="8" rx="2"/><rect x="8" y="14" width="8" height="8" rx="2"/></svg>Allow &amp; Setup Tailscale</button>
   <p id="tsMsg" style="margin:6px 0 0;"></p>
 </div>
 <script>
@@ -1246,7 +1260,7 @@ async function load(){
     const ok=(d.authorized_count>0);
     const active=(d.active_masters?d.active_masters.length:0);
     document.getElementById('info').innerHTML=
-      '<b>PC:</b> '+d.hostname+' &nbsp; <span class="pill">'+(ok?(active>0?'Monitored by Master':'Key Installed · Auto-Connecting'):'Awaiting Master Key')+'</span>';
+      '<span><b>PC:</b> '+d.hostname+(d.key_name?' · <b>Room Key:</b> '+d.key_name:'')+'</span><span class="pill">'+(ok?(active>0?'Monitored by Master':'Key Installed · Auto-Connecting'):'Awaiting Master Key')+'</span>';
   }catch(_){}
 }
 async function imp(){
@@ -1281,35 +1295,41 @@ load();setInterval(load,4000);
 // Both-Mode UI: Master PC that also acts as a monitored endpoint can control parent Master consent & privacy.
 const bothModeAgentHTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>AMURAN Monitor — Dual Role Student Settings</title>
+<link rel="icon" href="` + svgBrandFavicon + `">
 <style>
 body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;padding:30px;}
 .box{max-width:580px;margin:0 auto;background:#0B110E;border:1px solid #1B2B23;border-radius:12px;padding:24px;}
-h2{margin:0 0 6px;color:#10B981;} p{color:#7F9F8E;font-size:13px;}
+.brand{display:flex;align-items:center;gap:12px;margin-bottom:8px;}
+.logo{width:38px;height:38px;border-radius:9px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.4);display:flex;align-items:center;justify-content:center;color:#10B981;flex-shrink:0;}
+h2{margin:0;color:#ECFDF5;font-size:17px;} p{color:#7F9F8E;font-size:13px;}
 .stat{padding:10px 12px;background:#101915;border:1px solid #1B2B23;border-radius:6px;margin:12px 0;font-size:13px;}
 label.chk{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px;cursor:pointer;}
 input[type="file"],input[type="password"],button{padding:8px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:6px;}
-button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;}
+button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;display:inline-flex;align-items:center;gap:6px;}
+.ic{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
 .warn{background:#231313;border:1px solid #5b2323;color:#fca5a5;}
 </style></head><body><div class="box">
-<h2>AMURAN Monitor — Both Mode (Parent Master Link)</h2>
-<p>This PC is installed in <b>Both (Master + Student)</b> mode (Developer: BK).</p>
+<div class="brand">
+  <div class="logo"><svg style="width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:2;" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></div>
+  <div><h2>AMURAN Monitor — Both Mode (Parent Master Link)</h2><div style="font-size:11.5px;color:#7F9F8E;">Dual-Role Master Endpoint · Developer: BK</div></div>
+</div>
 <div id="info" class="stat">Loading status...</div>
 <h3>Parent Master Privacy &amp; Monitoring Consent</h3>
 <label class="chk"><input type="checkbox" id="cContinuous" /> Allow Continuous Monitoring by Parent Master</label>
 <label class="chk"><input type="checkbox" id="cPaused" /> Pause Screen Sharing to Parent Master</label>
 <label class="chk"><input type="checkbox" id="cRemote" /> Allow Parent Master Remote Control (Mouse, Keyboard, Apps)</label>
-<button onclick="savePrivacy()">Save Privacy Preferences</button>
+<button onclick="savePrivacy()"><svg class="ic" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Save Privacy Preferences</button>
 <p id="privMsg"></p>
 <hr style="border-color:#1B2B23;margin:16px 0;">
 <h3>Import Parent Master Key (.amuranauth / .veyonauth)</h3>
 <input type="file" id="doc" accept=".amuranauth,.veyonauth,.json" /><br>
 <input type="password" id="pw" placeholder="Import Password (if protected)" style="width:260px;" />
-<button onclick="imp()">Import &amp; Connect</button>
+<button onclick="imp()"><svg class="ic" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777z"/></svg>Import &amp; Connect</button>
 <p id="msg"></p>
 <hr style="border-color:#1B2B23;margin:16px 0;">
 <h3>Stop Student Agent</h3>
 <input type="password" id="stopPw" placeholder="Master Password (optional if Parent Master is online)" style="width:260px;" />
-<button class="warn" onclick="reqStop()">Request Stop / Exit</button>
+<button class="warn" onclick="reqStop()"><svg class="ic" viewBox="0 0 24 24"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/></svg>Request Stop / Exit</button>
 <p id="stopMsg"></p>
 <script>
 let privInit=false;
@@ -1355,6 +1375,7 @@ load();setInterval(load,4000);
 
 const demoViewerHTML = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>AMURAN Monitor — Teacher Screen Demo</title>
+<link rel="icon" href="` + svgBrandFavicon + `">
 <style>
 body{margin:0;background:#020403;color:#ECFDF5;font-family:Segoe UI,sans-serif;display:flex;flex-direction:column;height:100vh;}
 header{background:#0B110E;border-bottom:1px solid #1B2B23;padding:8px 16px;display:flex;justify-content:space-between;font-size:13px;}

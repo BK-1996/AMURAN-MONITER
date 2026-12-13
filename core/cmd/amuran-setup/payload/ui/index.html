@@ -100,9 +100,20 @@
       padding: 2px 7px; border-radius: 999px; background: rgba(5, 8, 7, 0.85);
       border: 1px solid var(--border); color: var(--muted);
     }
-    .card-meta { padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    .card-meta { padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
     .card-title { font-weight: 700; font-size: 13px; display: flex; align-items: center; gap: 6px; }
     .card-sub { color: var(--muted); font-size: 11px; margin-top: 3px; }
+    .card-check {
+      position: absolute; bottom: 8px; right: 8px; width: 20px; height: 20px; border-radius: 6px;
+      background: rgba(5, 8, 7, 0.85); border: 1.5px solid var(--border-hi);
+      display: flex; align-items: center; justify-content: center; color: transparent; transition: all 0.12s;
+    }
+    .card.selected .card-check { background: var(--accent); border-color: var(--accent); color: #04120C; }
+    .modal-body-pad { padding: 18px 20px; font-size: 13px; line-height: 1.55; }
+    .hint-box {
+      padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 8px; color: var(--muted); font-size: 12px;
+    }
     .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
     .status-dot.on { background: var(--accent-hi); box-shadow: 0 0 8px rgba(34,197,94,0.7); }
     .status-dot.off { background: var(--danger); }
@@ -168,10 +179,10 @@
         <div class="brand-title">AMURAN Monitor</div>
         <div class="brand-sub">Classroom &amp; Remote Endpoint Suite</div>
       </div>
-      <span id="relayBadge" class="badge warn">Relay: Offline</span>
-      <span id="keyBadge" class="badge">Key: None</span>
-      <span id="e2eeBadge" class="badge ok">E2EE: AES-256-GCM</span>
-      <span id="tsBadge" class="badge hidden">Tailscale</span>
+      <span id="relayBadge" class="badge warn"><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg><span>Relay: Offline</span></span>
+      <span id="keyBadge" class="badge"><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg><span>Key: None</span></span>
+      <span id="e2eeBadge" class="badge ok"><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>E2EE: AES-256-GCM</span></span>
+      <span id="tsBadge" class="badge hidden"><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 24 24"><rect x="2" y="2" width="8" height="8" rx="2"/><rect x="14" y="2" width="8" height="8" rx="2"/><rect x="8" y="14" width="8" height="8" rx="2"/><path d="M6 10v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2v-2M12 14v-2"/></svg><span>Tailscale</span></span>
     </div>
     <div class="tabs">
       <button id="bothModeBtn" class="tab hidden" onclick="openBothPrivacyModal()" title="Control Parent Master monitoring & remote control on this Dual-Role PC">
@@ -190,11 +201,14 @@
   </header>
 
   <div id="monitorToolbar" class="toolbar">
-    <button class="btn primary" onclick="selectAll()">
+    <button class="btn primary" onclick="selectAll()" title="Select all visible PCs (Ctrl+A)">
       <svg class="ic" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
       Select All
     </button>
-    <button class="btn" onclick="clearSelection()">Clear</button>
+    <button class="btn" onclick="clearSelection()" title="Deselect all PCs">
+      <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m9 9 6 6m0-6-6 6"/></svg>
+      Clear
+    </button>
     <div class="sep"></div>
     <button class="btn" onclick="openRemote('view')">
       <svg class="ic" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -205,8 +219,8 @@
       Remote Control
     </button>
     <button id="demoBtn" class="btn" onclick="toggleDemo()">
-      <svg class="ic" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-      Start Demo
+      <svg id="demoBtnIc" class="ic" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+      <span id="demoBtnTxt">Start Demo</span>
     </button>
     <div class="sep"></div>
     <button class="btn" onclick="sendFeature('ccb535a2-1d24-4cc1-a709-8b47d2b2ac79', 'start')">
@@ -221,7 +235,10 @@
       <svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
       Message
     </button>
-    <button class="btn" onclick="sendFeature('7310707d-3918-460d-a949-b060bcc4074e', 'start')">Identify</button>
+    <button class="btn" onclick="sendFeature('7310707d-3918-460d-a949-b060bcc4074e', 'start')" title="Identify PC name & user overlay on student screen">
+      <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><circle cx="12" cy="10" r="2"/></svg>
+      Identify
+    </button>
     <button class="btn" onclick="promptStartApp()">
       <svg class="ic" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
       Start App
@@ -243,21 +260,47 @@
       Screenshot
     </button>
     <div class="sep"></div>
-    <button class="btn" onclick="sendFeature('f483c659-b5e7-4dbc-bd91-2c9403e70ebd', 'start')">Power On</button>
-    <button class="btn" onclick="sendFeature('7311d43d-ab53-439e-a03a-8cb25f7ed526', 'start')">Log Off</button>
-    <button class="btn" onclick="sendFeature('4f7d98f0-395a-4fff-b968-e49b8d0f748c', 'start')">Reboot</button>
-    <button class="btn danger" onclick="sendFeature('6f5a27a0-0e2f-496e-afcc-7aae62eede10', 'start')">Power Down</button>
+    <button class="btn" onclick="sendFeature('f483c659-b5e7-4dbc-bd91-2c9403e70ebd', 'start')">
+      <svg class="ic" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      Power On
+    </button>
+    <button class="btn" onclick="sendFeature('7311d43d-ab53-439e-a03a-8cb25f7ed526', 'start')">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      Log Off
+    </button>
+    <button class="btn" onclick="sendFeature('4f7d98f0-395a-4fff-b968-e49b8d0f748c', 'start')">
+      <svg class="ic" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      Reboot
+    </button>
+    <button class="btn danger" onclick="sendFeature('6f5a27a0-0e2f-496e-afcc-7aae62eede10', 'start')">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+      Power Down
+    </button>
     <div class="sep"></div>
-    <button class="btn" onclick="switchNetworkMode('auto')" title="Allow Any Network (Cross-ISP WAN + LAN + Tailscale)">Any Network</button>
-    <button class="btn" onclick="switchNetworkMode('lan_only')" title="Switch selected PC(s) to Local LAN Only">LAN Only</button>
-    <button class="btn danger" onclick="stopStudentAgent()" title="Authorize Student PC Agent to stop and clear startup">Stop Agent</button>
+    <button class="btn" onclick="switchNetworkMode('auto')" title="Allow Any Network (Cross-ISP WAN + LAN + Tailscale)">
+      <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+      Any Network
+    </button>
+    <button class="btn" onclick="switchNetworkMode('lan_only')" title="Switch selected PC(s) to Local LAN Only">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+      LAN Only
+    </button>
+    <button class="btn danger" onclick="stopStudentAgent()" title="Authorize Student PC Agent to stop and clear startup">
+      <svg class="ic" viewBox="0 0 24 24"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><rect x="9" y="9" width="6" height="6"/></svg>
+      Stop Agent
+    </button>
     <input id="fileInput" type="file" class="hidden" onchange="uploadDistributeFile(event)" />
   </div>
 
   <div id="monitorFilterBar" class="filterbar">
     <input id="searchInput" placeholder="Filter by PC name, user, IP, or location..." style="min-width:250px;" oninput="renderGrid()" />
     <div id="locationPills" class="row" style="margin:0;"></div>
-    <span style="margin-left:auto; font-size:11px; color:var(--muted); display:flex; align-items:center; gap:6px;">
+    <button class="btn" onclick="scanLANFromConsole()" title="Broadcast UDP :12101 scan to connect LAN endpoints immediately">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 10-10"/><path d="M2 12h4l3-6 4 12 3-6h6"/></svg>
+      Scan LAN
+    </button>
+    <span id="selectionSummary" class="badge" style="margin-left:auto;">0 selected · 0 online</span>
+    <span style="font-size:11px; color:var(--muted); display:flex; align-items:center; gap:6px;">
       Card Size <input type="range" min="190" max="460" value="290" oninput="document.documentElement.style.setProperty('--card-w', this.value + 'px')" />
     </span>
   </div>
@@ -265,12 +308,22 @@
   <main>
     <section id="tab-monitor">
       <div id="emptyMonitor" class="panel-box" style="text-align:center; padding:44px;">
+        <div style="margin:0 auto 14px;width:54px;height:54px;border-radius:14px;background:var(--accent-dim);border:1px solid rgba(16,185,129,0.3);display:flex;align-items:center;justify-content:center;color:var(--accent);">
+          <svg style="width:28px;height:28px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><circle cx="12" cy="10" r="2.5"/></svg>
+        </div>
         <h3 style="justify-content:center;">No Student Endpoints Connected</h3>
         <p style="color:var(--muted); font-size:13px; max-width:580px; margin:8px auto;">
           Use <b>AMURAN Configurator</b> to generate your 4096-bit RSA key, configure Tailscale/Cloudflare/LAN settings, and save a password-protected <code>.amuranauth</code> (or <code>.veyonauth</code>) file directly for Student PCs.
         </p>
         <div class="row" style="justify-content:center; margin-top:16px;">
-          <a class="btn primary" href="/configurator.html" target="_blank">Open AMURAN Configurator</a>
+          <a class="btn primary" href="/configurator.html" target="_blank">
+            <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            Open AMURAN Configurator
+          </a>
+          <button class="btn" onclick="scanLANFromConsole()">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M2 12a10 10 0 1 0 10-10"/><path d="M2 12h4l3-6 4 12 3-6h6"/></svg>
+            Scan LAN Endpoints
+          </button>
         </div>
       </div>
       <div id="computerGrid" class="grid"></div>
@@ -286,22 +339,41 @@
 
   <!-- REMOTE VIEW / CONTROL MODAL -->
   <div id="remoteModal" class="modal-backdrop">
-    <div class="modal">
+    <div id="remoteModalBox" class="modal">
       <div class="modal-header" style="flex-wrap:wrap; gap:8px;">
         <div class="row" style="margin:0;">
           <span id="remoteTitle" style="font-weight:700;">Remote View</span>
           <span id="remoteModeBadge" class="badge ok">VIEW</span>
         </div>
         <div class="row" style="margin:0; gap:6px;">
-          <button id="toggleRemoteModeBtn" class="btn primary" onclick="toggleRemoteMode()">Enable Control</button>
-          <button id="pauseInputBtn" class="btn" onclick="toggleInputPause()">Pause Input</button>
+          <button id="toggleRemoteModeBtn" class="btn primary" onclick="toggleRemoteMode()">
+            <svg id="toggleRemoteIc" class="ic" viewBox="0 0 24 24"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/></svg>
+            <span id="toggleRemoteTxt">Enable Control</span>
+          </button>
+          <button id="pauseInputBtn" class="btn" onclick="toggleInputPause()">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+            <span id="pauseInputTxt">Pause Input</span>
+          </button>
           <button class="btn" onclick="sendCombo([27])">Esc</button>
           <button class="btn" onclick="sendCombo([18,9])">Alt+Tab</button>
           <button class="btn" onclick="sendCombo([91,68])">Win+D</button>
           <button class="btn" onclick="sendCombo([17,67])">Ctrl+C</button>
           <button class="btn" onclick="sendCombo([17,86])">Ctrl+V</button>
-          <button class="btn" onclick="promptTypeText()">Type Text</button>
-          <button class="btn danger" onclick="closeRemote()">Close</button>
+          <button class="btn" onclick="promptTypeText()">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+            Type Text
+          </button>
+          <button class="btn" onclick="screenshotRemote()" title="Capture and save screenshot">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            Snapshot
+          </button>
+          <button class="btn" onclick="toggleRemoteFullscreen()" title="Toggle Fullscreen">
+            <svg class="ic" viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+          <button class="btn danger" onclick="closeRemote()">
+            <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            Close
+          </button>
         </div>
       </div>
       <div class="modal-body" style="flex-direction:column; gap:6px;">
@@ -360,8 +432,14 @@
   <div id="aboutModal" class="modal-backdrop">
     <div class="modal" style="max-width:600px;">
       <div class="modal-header">
-        <span style="font-weight:700;">About AMURAN Monitor v2.0</span>
-        <button class="btn" onclick="document.getElementById('aboutModal').classList.remove('open')">Close</button>
+        <span style="font-weight:700; display:flex; align-items:center; gap:8px;">
+          <svg class="ic" style="color:var(--accent);" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          About AMURAN Monitor v2.2
+        </span>
+        <button class="btn" onclick="document.getElementById('aboutModal').classList.remove('open')">
+          <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          Close
+        </button>
       </div>
       <div style="padding:20px; font-size:13px; line-height:1.6;">
         <div class="row" style="margin-bottom:14px;">
@@ -380,6 +458,51 @@
           <li>Native <code>.amuranauth</code> primary onboarding + <code>.veyonauth</code> &amp; Veyon PEM compatibility</li>
           <li>Anti-Trojan Executable Upload Guard &amp; 3-Attempt Auth Lockout</li>
         </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-APP ACTION INPUT MODAL (Replaces browser prompt()) -->
+  <div id="actionInputModal" class="modal-backdrop">
+    <div class="modal" style="max-width:480px;">
+      <div class="modal-header">
+        <span id="aimTitle" style="font-weight:700; display:flex; align-items:center; gap:8px;">
+          <svg class="ic" style="color:var(--accent);" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Action</span>
+        </span>
+        <button class="btn" onclick="closeActionInput(null)">
+          <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body-pad">
+        <p id="aimDesc" style="margin-top:0;color:var(--muted);"></p>
+        <input id="aimField" type="text" style="width:100%;" placeholder="" />
+        <div class="row" style="justify-content:flex-end;margin-top:14px;margin-bottom:0;">
+          <button class="btn" onclick="closeActionInput(null)">Cancel</button>
+          <button id="aimOkBtn" class="btn primary" onclick="submitActionInput()">Send Command</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-APP CONFIRM MODAL (Replaces browser confirm()) -->
+  <div id="actionConfirmModal" class="modal-backdrop">
+    <div class="modal" style="max-width:460px;">
+      <div class="modal-header">
+        <span id="acmTitle" style="font-weight:700; color:#FCA5A5; display:flex; align-items:center; gap:8px;">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <span>Confirm Action</span>
+        </span>
+        <button class="btn" onclick="closeActionConfirm(false)">
+          <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body-pad">
+        <p id="acmDesc" style="margin-top:0;"></p>
+        <div class="row" style="justify-content:flex-end;margin-top:14px;margin-bottom:0;">
+          <button class="btn" onclick="closeActionConfirm(false)">Cancel</button>
+          <button id="acmOkBtn" class="btn danger" onclick="closeActionConfirm(true)">Confirm</button>
+        </div>
       </div>
     </div>
   </div>

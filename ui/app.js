@@ -32,9 +32,16 @@ async function refreshStatus() {
   state.installRole = data.install_role || 'master';
 
   const rb = document.getElementById('relayBadge');
-  rb.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
+  const rbTxt = rb.querySelector('span');
+  if (rbTxt) rbTxt.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
+  else rb.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
   rb.className = 'badge ' + (data.relay_connected ? 'ok' : 'warn');
-  document.getElementById('keyBadge').textContent = data.active_key ? `Key: ${data.active_key}` : 'Key: None';
+
+  const kb = document.getElementById('keyBadge');
+  const kbTxt = kb.querySelector('span');
+  const keyLabel = data.active_key ? `Key: ${data.active_key}` : 'Key: None';
+  if (kbTxt) kbTxt.textContent = keyLabel;
+  else kb.textContent = keyLabel;
 
   const bothBtn = document.getElementById('bothModeBtn');
   if (bothBtn) {
@@ -42,7 +49,9 @@ async function refreshStatus() {
   }
   if (data.tailscale_ip) {
     const tb = document.getElementById('tsBadge');
-    tb.textContent = `Tailscale: ${data.tailscale_ip}`;
+    const tbTxt = tb.querySelector('span');
+    if (tbTxt) tbTxt.textContent = `Tailscale: ${data.tailscale_ip}`;
+    else tb.textContent = `Tailscale: ${data.tailscale_ip}`;
     tb.classList.remove('hidden');
   }
 }
@@ -217,6 +226,12 @@ function renderGrid() {
   });
 
   document.getElementById('emptyMonitor').classList.toggle('hidden', allList.length > 0);
+  const onlineCnt = allList.filter(a => a.online).length;
+  const selSummary = document.getElementById('selectionSummary');
+  if (selSummary) {
+    selSummary.textContent = `${state.selected.size} selected · ${onlineCnt} online`;
+    selSummary.className = 'badge ' + (state.selected.size > 0 ? 'ok' : '');
+  }
   const grid = document.getElementById('computerGrid');
 
   const visibleIds = new Set(list.map(a => a.id));
@@ -256,6 +271,7 @@ function renderGrid() {
           <span id="wait-${a.id}" class="${src ? 'hidden' : ''}" style="color:${a.monitoring_paused ? '#FBBF24' : '#4B6356'};font-size:12px;">${waitMsg}</span>
           <span class="loc-pill" id="loc-${a.id}">${a.location || 'Classroom'}${roleTag}</span>
           <span class="e2ee-pill" id="e2ee-${a.id}">AES-256-GCM${masterTag}${viewOnlyTag}</span>
+          <span class="card-check" title="Select PC"><svg class="ic" style="width:12px;height:12px;" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
         </div>
         <div class="card-meta">
           <div>
@@ -264,7 +280,10 @@ function renderGrid() {
           </div>
           <div style="display:flex;gap:4px;align-items:center;">
             <span class="badge" id="mode-${a.id}">${(a.connection_mode || 'lan').toUpperCase()} · ${netTag}</span>
-            <button class="btn primary" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); quickControl('${a.id}')">${a.allow_remote_control === false ? 'View' : 'Control'}</button>
+            <button class="btn primary" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); quickControl('${a.id}')">
+              <svg class="ic" style="width:11px;height:11px;" viewBox="0 0 24 24">${a.allow_remote_control === false ? '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>' : '<path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/>'}</svg>
+              ${a.allow_remote_control === false ? 'View' : 'Control'}
+            </button>
           </div>
         </div>
       `;
@@ -330,33 +349,106 @@ async function sendFeature(uid, action, args = {}) {
   toast(`Command sent (${action}) to ${ids.length} PC(s)`);
 }
 
-function promptTextMessage() {
-  const msg = prompt('Enter message to display on selected student PC(s):');
+let pendingInputResolver = null;
+function openActionInput({ title, desc, placeholder = '', defaultVal = '', okLabel = 'Send', allowEmpty = false }) {
+  return new Promise(resolve => {
+    pendingInputResolver = resolve;
+    const modal = document.getElementById('actionInputModal');
+    document.getElementById('aimTitle').querySelector('span').textContent = title;
+    document.getElementById('aimDesc').textContent = desc;
+    const field = document.getElementById('aimField');
+    field.placeholder = placeholder;
+    field.value = defaultVal;
+    field.dataset.allowEmpty = allowEmpty ? '1' : '0';
+    document.getElementById('aimOkBtn').textContent = okLabel;
+    modal.classList.add('open');
+    setTimeout(() => { field.focus(); field.select(); }, 40);
+  });
+}
+function closeActionInput(val) {
+  document.getElementById('actionInputModal').classList.remove('open');
+  if (pendingInputResolver) {
+    const r = pendingInputResolver;
+    pendingInputResolver = null;
+    r(val);
+  }
+}
+function submitActionInput() {
+  const field = document.getElementById('aimField');
+  const v = field.value;
+  if (!v.trim() && field.dataset.allowEmpty !== '1') {
+    toast('Please enter a value first');
+    field.focus();
+    return;
+  }
+  closeActionInput(v);
+}
+
+let pendingConfirmResolver = null;
+function openActionConfirm({ title, desc, okLabel = 'Confirm' }) {
+  return new Promise(resolve => {
+    pendingConfirmResolver = resolve;
+    document.getElementById('acmTitle').querySelector('span').textContent = title;
+    document.getElementById('acmDesc').textContent = desc;
+    document.getElementById('acmOkBtn').textContent = okLabel;
+    document.getElementById('actionConfirmModal').classList.add('open');
+  });
+}
+function closeActionConfirm(ok) {
+  document.getElementById('actionConfirmModal').classList.remove('open');
+  if (pendingConfirmResolver) {
+    const r = pendingConfirmResolver;
+    pendingConfirmResolver = null;
+    r(!!ok);
+  }
+}
+
+async function scanLANFromConsole() {
+  toast('Scanning LAN (UDP :12101)...');
+  try {
+    const res = await fetch('/api/computers/scan', { method: 'POST' });
+    const d = await res.json();
+    const n = (d.discovered || []).length;
+    toast(n > 0 ? `Discovered ${n} LAN PC(s)!` : 'No LAN Student Agents responded on UDP :12101');
+  } catch (_) {
+    toast('LAN scan failed');
+  }
+}
+
+async function promptTextMessage() {
+  if (state.selected.size === 0) return toast('Select at least one computer first');
+  const msg = await openActionInput({ title: 'Send Message', desc: 'Enter message to display on selected student PC(s):', placeholder: 'Attention class: please save your work.' });
   if (msg) sendFeature('e75ae9c8-ac17-4d00-8f0d-019348346208', 'start', { message: msg });
 }
-function promptStartApp() {
-  const cmd = prompt('Enter application or command (e.g. notepad.exe):');
+async function promptStartApp() {
+  if (state.selected.size === 0) return toast('Select at least one computer first');
+  const cmd = await openActionInput({ title: 'Launch Application', desc: 'Enter executable or command to launch on selected PC(s):', placeholder: 'notepad.exe' });
   if (cmd) sendFeature('da9ca56a-b2ad-4fff-8f8a-929b2927b442', 'start', { command: cmd });
 }
-function promptOpenWebsite() {
-  const url = prompt('Enter URL (https://...):');
+async function promptOpenWebsite() {
+  if (state.selected.size === 0) return toast('Select at least one computer first');
+  const url = await openActionInput({ title: 'Open URL', desc: 'Enter URL to open on selected student PC(s):', placeholder: 'https://example.com' });
   if (url) sendFeature('8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c', 'start', { url });
 }
-function promptCollectFile() {
-  const filename = prompt('Filename inside Desktop\\AMURAN_Files (leave blank for first file):', '');
+async function promptCollectFile() {
+  if (state.selected.size === 0) return toast('Select at least one computer first');
+  const filename = await openActionInput({ title: 'Collect Student File', desc: 'Filename inside Desktop\\AMURAN_Files (leave blank to collect first file):', placeholder: 'assignment.pdf', allowEmpty: true });
   if (filename !== null) sendFeature('5a14c971-e93c-457f-97a0-0b8f1058a58e', 'start', { filename });
 }
 function switchNetworkMode(mode) {
   sendFeature('c8e12a90-4a11-4f5c-b9e2-119988776602', 'start', { mode });
 }
-function stopStudentAgent() {
+async function stopStudentAgent() {
   if (state.selected.size === 0) {
     toast('Select at least one computer first');
     return;
   }
-  if (!confirm(`Stop background Student Agent and remove Windows Startup on ${state.selected.size} selected PC(s)?`)) {
-    return;
-  }
+  const ok = await openActionConfirm({
+    title: 'Stop Student Agent',
+    desc: `Stop background Student Agent and remove Windows Startup on ${state.selected.size} selected PC(s)?`,
+    okLabel: 'Stop Agent',
+  });
+  if (!ok) return;
   sendFeature('c8e12a90-4a11-4f5c-b9e2-119988776601', 'start', {});
 }
 function toggleDemo() {
@@ -371,7 +463,11 @@ function toggleDemo() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ agent_ids: ids, feature_uid: '6f4cd922-b63e-40bf-9451-536065c7cdf9', action: state.demoActive ? 'start' : 'stop' }),
   });
-  document.getElementById('demoBtn').textContent = state.demoActive ? 'Stop Demo' : 'Start Demo';
+  const ic = document.getElementById('demoBtnIc');
+  const txt = document.getElementById('demoBtnTxt');
+  if (ic) ic.innerHTML = state.demoActive ? '<rect x="6" y="6" width="12" height="12"/>' : '<polygon points="5 3 19 12 5 21 5 3"/>';
+  if (txt) txt.textContent = state.demoActive ? 'Stop Demo' : 'Start Demo';
+  document.getElementById('demoBtn').classList.toggle('danger', state.demoActive);
   toast(state.demoActive ? 'Broadcasting live screen Demo...' : 'Stopped Demo');
 }
 function triggerDistributeFile() {
@@ -398,8 +494,11 @@ function updateRemoteHeader() {
   const b = document.getElementById('remoteModeBadge');
   b.textContent = state.inputPaused ? 'INPUT PAUSED' : (isCtrl ? 'FULL CONTROL' : 'VIEW ONLY');
   b.className = 'badge ' + (isCtrl && !state.inputPaused ? 'ok' : 'warn');
-  document.getElementById('toggleRemoteModeBtn').textContent = isCtrl ? 'Switch to View Only' : 'Enable Control';
-  document.getElementById('pauseInputBtn').textContent = state.inputPaused ? 'Resume Input' : 'Pause Input';
+  document.getElementById('toggleRemoteTxt').textContent = isCtrl ? 'Switch to View Only' : 'Enable Control';
+  document.getElementById('toggleRemoteIc').innerHTML = isCtrl
+    ? '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'
+    : '<path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"/>';
+  document.getElementById('pauseInputTxt').textContent = state.inputPaused ? 'Resume Input' : 'Pause Input';
   document.getElementById('remoteImg').style.cursor = isCtrl && !state.inputPaused ? 'crosshair' : 'default';
 }
 function openRemote(mode) {
@@ -442,14 +541,32 @@ function sendCombo(vks) {
   state.ws.send(JSON.stringify({ type: 'input', to: state.remoteAgentId, payload: { kind: 'key_combo', combo: vks } }));
   document.getElementById('remoteImg').focus();
 }
-function promptTypeText() {
+async function promptTypeText() {
   if (!state.remoteAgentId || state.remoteMode !== 'control' || state.inputPaused || !state.ws) {
     toast('Enable Control mode first');
     return;
   }
-  const txt = prompt('Enter text to type onto the remote PC:');
+  const txt = await openActionInput({ title: 'Type Text Remotely', desc: 'Enter text to type onto the remote PC:', placeholder: 'Text to send...' });
   if (txt) {
     state.ws.send(JSON.stringify({ type: 'input', to: state.remoteAgentId, payload: { kind: 'text', text: txt } }));
+  }
+  document.getElementById('remoteImg').focus();
+}
+function screenshotRemote() {
+  if (!state.remoteAgentId) return;
+  fetch('/api/feature', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agent_ids: [state.remoteAgentId], feature_uid: 'd5ee3aac-2a87-4d05-b827-0c20344490bd', action: 'start' }),
+  });
+  toast('Captured remote snapshot');
+}
+function toggleRemoteFullscreen() {
+  const el = document.getElementById('remoteModalBox');
+  if (!document.fullscreenElement) {
+    el.requestFullscreen?.();
+  } else {
+    document.exitFullscreen?.();
   }
 }
 function closeRemote() {
@@ -508,6 +625,23 @@ rImg.addEventListener('keyup', e => {
   e.preventDefault();
   if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;
   sendInput({ kind: 'key_up', key_code: e.keyCode });
+});
+
+document.getElementById('aimField')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); submitActionInput(); }
+});
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (document.getElementById('actionInputModal').classList.contains('open')) return closeActionInput(null);
+    if (document.getElementById('actionConfirmModal').classList.contains('open')) return closeActionConfirm(false);
+    if (document.getElementById('aboutModal').classList.contains('open')) return document.getElementById('aboutModal').classList.remove('open');
+    if (document.getElementById('bothPrivacyModal').classList.contains('open')) return document.getElementById('bothPrivacyModal').classList.remove('open');
+    if (document.getElementById('remoteModal').classList.contains('open') && document.activeElement !== rImg) return closeRemote();
+  }
+  if (e.ctrlKey && e.key.toLowerCase() === 'a' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && !state.remoteAgentId) {
+    e.preventDefault();
+    selectAll();
+  }
 });
 
 refreshStatus();

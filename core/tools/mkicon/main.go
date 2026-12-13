@@ -15,14 +15,22 @@ import (
 	"unicode/utf16"
 )
 
+var fullBounds bool
+
 func resizeBilinear(src image.Image, w, h int) *image.RGBA {
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
-	// Crop tightly to the inner rounded square (18%..82%)
+	// Crop tightly to the inner rounded square (18%..82%) unless -no-crop is passed
 	cropX0 := float64(sb.Min.X) + float64(sw)*0.19
 	cropY0 := float64(sb.Min.Y) + float64(sh)*0.19
 	cropW := float64(sw) * 0.62
 	cropH := float64(sh) * 0.62
+	if fullBounds {
+		cropX0 = float64(sb.Min.X)
+		cropY0 = float64(sb.Min.Y)
+		cropW = float64(sw)
+		cropH = float64(sh)
+	}
 
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	rad := float64(w) * 0.22
@@ -407,7 +415,9 @@ func main() {
 	icoOut := flag.String("ico-out", "", "Output .ico path")
 	sysoOut := flag.String("syso-out", "", "Output .syso path (optional)")
 	desc := flag.String("desc", "AMURAN Monitor", "FileDescription for VERSIONINFO")
+	noCrop := flag.Bool("no-crop", false, "Use full image bounds without inner squircle crop")
 	flag.Parse()
+	fullBounds = *noCrop
 
 	f, err := os.Open(*srcPath)
 	if err != nil {
@@ -466,7 +476,7 @@ func main() {
 		items = append(items, rsrcItem{typeID: 16, nameID: 1, langID: 0x0409, data: buildVersionInfo(*desc)})
 		manifest := `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2.0.0.0" processorArchitecture="amd64" name="BK.AMURANMonitor" type="win32"/>
+  <assemblyIdentity version="2.2.0.0" processorArchitecture="amd64" name="BK.AMURANMonitor" type="win32"/>
   <description>AMURAN Monitor by BK</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security>

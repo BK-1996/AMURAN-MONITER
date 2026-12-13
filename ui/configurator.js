@@ -32,10 +32,20 @@ async function refreshStatus() {
   cfgState.installRole = data.install_role || 'master';
 
   const rb = document.getElementById('cfgRelayBadge');
-  rb.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
+  const rbTxt = rb.querySelector('span');
+  if (rbTxt) rbTxt.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
+  else rb.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
   rb.className = 'badge ' + (data.relay_connected ? 'ok' : 'warn');
-  document.getElementById('cfgKeyBadge').textContent = data.active_key ? `Active Key: ${data.active_key}` : 'Active Key: None';
-  document.getElementById('cfgRoleBadge').textContent = cfgState.installRole === 'both' ? 'Role: Both (Master + Student)' : 'Role: Master Console';
+
+  const kb = document.getElementById('cfgKeyBadge');
+  const kbTxt = kb.querySelector('span');
+  if (kbTxt) kbTxt.textContent = data.active_key ? `Active Key: ${data.active_key}` : 'Active Key: None';
+  else kb.textContent = data.active_key ? `Active Key: ${data.active_key}` : 'Active Key: None';
+
+  const roleTxt = document.getElementById('cfgRoleBadge').querySelector('span');
+  const roleStr = cfgState.installRole === 'both' ? 'Role: Both (Master + Student)' : 'Role: Master Console';
+  if (roleTxt) roleTxt.textContent = roleStr;
+  else document.getElementById('cfgRoleBadge').textContent = roleStr;
   document.getElementById('bothNavBtn').classList.toggle('hidden', cfgState.installRole !== 'both');
 
   if (!document.getElementById('defMasterId').value) document.getElementById('defMasterId').value = data.master_id || '';
@@ -69,7 +79,13 @@ async function saveDefaults() {
   const data = await res.json();
   if (data.error) return toast(data.error);
   toast('Saved General & Default configuration');
-  refreshStatus();
+  window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 function copyRoomId() {
@@ -87,14 +103,14 @@ async function loadKeys() {
     const tr = document.createElement('tr');
     const isAct = k.type === 'private' && k.name === data.active_key;
     tr.innerHTML = `
-      <td><b>${k.name}</b> ${isAct ? '<span class="badge ok">Active</span>' : ''}</td>
+      <td><b>${k.name}</b> ${isAct ? '<span class="badge ok"><svg class="ic" style="width:11px;height:11px;" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Active</span>' : ''}</td>
       <td>${k.type}</td>
       <td>${k.bits}</td>
-      <td style="font-family:monospace;font-size:11px;">${k.fingerprint.slice(0, 28)}...</td>
+      <td style="font-family:monospace;font-size:11px;" title="${k.fingerprint}">${k.fingerprint.slice(0, 28)}...</td>
       <td>
-        ${k.type === 'private' ? `<button class="btn" onclick="setActiveKey('${k.name}')">Set Active</button>` : ''}
-        <a class="btn" href="/api/keys/export?name=${encodeURIComponent(k.name)}&type=${k.type}">Export PEM</a>
-        <button class="btn danger" onclick="deleteKey('${k.name}','${k.type}')">Delete</button>
+        ${k.type === 'private' ? `<button class="btn" onclick="setActiveKey('${k.name}')"><svg class="ic" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>Set Active</button>` : ''}
+        <a class="btn" href="/api/keys/export?name=${encodeURIComponent(k.name)}&type=${k.type}"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Export PEM</a>
+        <button class="btn danger" onclick="deleteKey('${k.name}','${k.type}')"><svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Delete</button>
       </td>
     `;
     tb.appendChild(tr);
@@ -122,7 +138,13 @@ async function generateKey(askSave = false) {
   } else {
     toast(`Generated 4096-bit RSA key "${name}"`);
   }
-  loadKeys(); refreshStatus();
+  loadKeys(); window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 async function importSystemKeys() {
@@ -130,7 +152,13 @@ async function importSystemKeys() {
   const data = await res.json();
   if (data.error) return toast(data.error);
   toast(`Imported ${(data.imported || []).length} key(s) from C:\\ProgramData\\Veyon\\keys`);
-  loadKeys(); refreshStatus();
+  loadKeys(); window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 function loadPemFile(ev) {
@@ -163,17 +191,62 @@ async function importPem() {
   const data = await res.json();
   if (data.error) return toast(data.error);
   toast(`Imported ${data.type} key "${data.name}" (${data.bits}-bit)`);
-  loadKeys(); refreshStatus();
+  loadKeys(); window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 async function setActiveKey(name) {
   await fetch('/api/keys/active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-  loadKeys(); refreshStatus();
+  loadKeys(); window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
+}
+
+let pendingCfgConfirm = null;
+function openCfgConfirm({ title, desc, okLabel = 'Confirm', danger = false }) {
+  return new Promise(resolve => {
+    pendingCfgConfirm = resolve;
+    document.getElementById('cfgCmTitle').querySelector('span').textContent = title;
+    document.getElementById('cfgCmDesc').textContent = desc;
+    const btn = document.getElementById('cfgCmOkBtn');
+    btn.textContent = okLabel;
+    btn.className = danger ? 'btn danger' : 'btn primary';
+    document.getElementById('cfgConfirmModal').classList.add('open');
+  });
+}
+function closeCfgConfirm(ok) {
+  document.getElementById('cfgConfirmModal').classList.remove('open');
+  if (pendingCfgConfirm) {
+    const r = pendingCfgConfirm;
+    pendingCfgConfirm = null;
+    r(!!ok);
+  }
+}
+function togglePw(id) {
+  const el = document.getElementById(id);
+  if (el) el.type = (el.type === 'password') ? 'text' : 'password';
 }
 
 async function deleteKey(name, type) {
+  const ok = await openCfgConfirm({
+    title: 'Delete Key',
+    desc: `Delete ${type} key "${name}" from your keystore? Student PCs using this key will no longer authenticate.`,
+    okLabel: 'Delete Key',
+    danger: true,
+  });
+  if (!ok) return;
   await fetch(`/api/keys?name=${encodeURIComponent(name)}&type=${type}`, { method: 'DELETE' });
   loadKeys();
+  refreshStatus();
 }
 
 function onboardingPayload() {
@@ -246,9 +319,12 @@ async function refreshTransportStatus() {
 }
 
 async function setupTailscale() {
-  if (!confirm('Grant permission for AMURAN Monitor to install Tailscale (if not already installed), configure firewall ports, and connect this PC for cross-ISP monitoring?')) {
-    return;
-  }
+  const ok = await openCfgConfirm({
+    title: 'Tailscale Setup Permission',
+    desc: 'Grant permission for AMURAN Monitor to download/install Tailscale (if not already installed), configure firewall ports (8443/12100/12101), and connect this PC for cross-ISP monitoring?',
+    okLabel: 'Allow & Setup Tailscale',
+  });
+  if (!ok) return;
   toast('Setting up Tailscale (permission granted)...');
   const res = await fetch('/api/transport/tailscale', {
     method: 'POST',
@@ -269,13 +345,22 @@ async function setupTailscale() {
     document.getElementById('docTransport').value = 'tailscale';
   }
   refreshTransportStatus();
-  refreshStatus();
+  window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 async function setupCloudflare() {
-  if (!confirm('Grant permission for AMURAN Monitor to install Cloudflare Tunnel CLI (if missing) and open an encrypted HTTPS tunnel for cross-ISP monitoring?')) {
-    return;
-  }
+  const ok = await openCfgConfirm({
+    title: 'Cloudflare Tunnel Permission',
+    desc: 'Grant permission for AMURAN Monitor to download/install Cloudflare Tunnel CLI (if missing) and open an encrypted HTTPS tunnel for cross-ISP monitoring?',
+    okLabel: 'Allow & Start Tunnel',
+  });
+  if (!ok) return;
   toast('Starting Cloudflare Tunnel (permission granted)...');
   const res = await fetch('/api/transport/cloudflare', {
     method: 'POST',
@@ -291,7 +376,13 @@ async function setupCloudflare() {
     toast(`Cloudflare Relay ready: ${d.relay_url}`);
   }
   refreshTransportStatus();
-  refreshStatus();
+  window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 async function saveRelay() {
@@ -300,7 +391,13 @@ async function saveRelay() {
   const room_secret = document.getElementById('roomSecretInput').value.trim();
   await fetch('/api/config/relay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ relay_url, room_id, room_secret }) });
   toast('Updated Relay & Room configuration');
-  refreshStatus();
+  window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
+
+refreshStatus();
 }
 
 async function loadDirectory() {
@@ -315,7 +412,7 @@ async function loadDirectory() {
       <td>${c.host}</td>
       <td>${c.port}</td>
       <td>${c.mac || '-'}</td>
-      <td><button class="btn danger" onclick="deleteComputer('${c.id}')">Remove</button></td>
+      <td><button class="btn danger" onclick="deleteComputer('${c.id}')"><svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>Remove</button></td>
     `;
     tb.appendChild(tr);
   }
@@ -405,5 +502,11 @@ async function importParentOnboarding() {
   toast(d.ok ? 'Enrolled under Parent Master!' : ('Error: ' + d.error));
   loadBothPrivacy();
 }
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('cfgConfirmModal')?.classList.contains('open')) {
+    closeCfgConfirm(false);
+  }
+});
 
 refreshStatus();

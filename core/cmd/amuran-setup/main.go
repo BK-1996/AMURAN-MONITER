@@ -67,7 +67,7 @@ func shouldIncludeForRole(relSlash, role string) bool {
 func installFiles(installDir, role string, noShortcut bool) error {
 	role = normalizeRole(role)
 	fmt.Println("================================================================")
-	fmt.Println("               AMURAN MONITOR v2.0 - SETUP WIZARD")
+	fmt.Println("               AMURAN MONITOR v2.2 - SETUP WIZARD")
 	fmt.Println("                     Acting Developer: BK")
 	fmt.Println("================================================================")
 	fmt.Printf("Target Directory : %s\n", installDir)
@@ -254,6 +254,10 @@ func createShortcuts(installDir, role string) {
 	}
 	desktop := filepath.Join(home, "Desktop")
 	ico := filepath.Join(installDir, "ui", "assets", "amuran.ico")
+	cfgIco := filepath.Join(installDir, "ui", "assets", "amuran-configurator.ico")
+	if _, err := os.Stat(cfgIco); err != nil {
+		cfgIco = ico
+	}
 	launcher := filepath.Join(installDir, "AMURAN-Monitor.exe")
 	configurator := filepath.Join(installDir, "AMURAN-Configurator.exe")
 	uninst := filepath.Join(installDir, "amuran-uninstall.exe")
@@ -264,37 +268,37 @@ func createShortcuts(installDir, role string) {
 		fmt.Println("  [OK] Copied AMURAN-Monitor-Guide.txt to Desktop")
 	}
 
-	makeLnk := func(lnk, target string) {
+	makeLnk := func(lnk, target, iconPath string) {
 		ps := fmt.Sprintf(
 			`$s=(New-Object -COM WScript.Shell).CreateShortcut('%s');$s.TargetPath='%s';$s.WorkingDirectory='%s';$s.IconLocation='%s';$s.Save()`,
 			strings.ReplaceAll(lnk, "'", "''"),
 			strings.ReplaceAll(target, "'", "''"),
 			strings.ReplaceAll(installDir, "'", "''"),
-			strings.ReplaceAll(ico, "'", "''"),
+			strings.ReplaceAll(iconPath, "'", "''"),
 		)
 		_ = hiddenCmd("powershell", "-NoProfile", "-Command", ps).Run()
 	}
 
 	if _, err := os.Stat(desktop); err == nil {
 		if role == "student" {
-			makeLnk(filepath.Join(desktop, "AMURAN Student.lnk"), launcher)
+			makeLnk(filepath.Join(desktop, "AMURAN Student.lnk"), launcher, ico)
 		} else {
-			makeLnk(filepath.Join(desktop, "AMURAN Monitor.lnk"), launcher)
-			makeLnk(filepath.Join(desktop, "AMURAN Configurator.lnk"), configurator)
+			makeLnk(filepath.Join(desktop, "AMURAN Monitor.lnk"), launcher, ico)
+			makeLnk(filepath.Join(desktop, "AMURAN Configurator.lnk"), configurator, cfgIco)
 		}
-		fmt.Println("  [OK] Created Desktop shortcuts (with AMURAN icon)")
+		fmt.Println("  [OK] Created Desktop shortcuts (with AMURAN icons)")
 	}
 
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		smDir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "AMURAN Monitor")
 		_ = os.MkdirAll(smDir, 0755)
 		if role == "student" {
-			makeLnk(filepath.Join(smDir, "AMURAN Student.lnk"), launcher)
+			makeLnk(filepath.Join(smDir, "AMURAN Student.lnk"), launcher, ico)
 		} else {
-			makeLnk(filepath.Join(smDir, "AMURAN Monitor.lnk"), launcher)
-			makeLnk(filepath.Join(smDir, "AMURAN Configurator.lnk"), configurator)
+			makeLnk(filepath.Join(smDir, "AMURAN Monitor.lnk"), launcher, ico)
+			makeLnk(filepath.Join(smDir, "AMURAN Configurator.lnk"), configurator, cfgIco)
 		}
-		makeLnk(filepath.Join(smDir, "Uninstall AMURAN Monitor.lnk"), uninst)
+		makeLnk(filepath.Join(smDir, "Uninstall AMURAN Monitor.lnk"), uninst, ico)
 		fmt.Println("  [OK] Created Start Menu shortcuts")
 	}
 }
