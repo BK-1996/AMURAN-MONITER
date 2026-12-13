@@ -9,6 +9,8 @@ desktop.ini
 .amuran-monitor/
 .veyon-clone/
 *.veyonauth
+*.amuranauth
+*.amuranmaster
 *.pem
 agent-config.json
 master-config.json
@@ -20,3 +22,9 @@ core/cmd/amuran-setup/payload/SHA256SUMS.txt
 
 # Local working app directory (populated by running releases/AMURAN-Monitor-Setup.exe)
 dist/
+
+# Android Gradle caches & local SDK pointer
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
