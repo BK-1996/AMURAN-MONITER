@@ -835,7 +835,7 @@ func main() {
 		_, realVeyonErr := os.Stat(crypto.RealVeyonSystemKeyDir())
 		writeJSON(w, 200, map[string]interface{}{
 			"product":                "AMURAN Monitor",
-			"version":                "2.2.0",
+			"version":                "3.1.0",
 			"developer":              "BK",
 			"install_role":           ms.installRole,
 			"default_agent_port":     cfgCopy.DefaultAgentPort,
@@ -972,6 +972,40 @@ func main() {
 			CoMasters:          coMasters,
 		})
 		return doc, ext, err
+	}
+
+	type masterBundleCreateReq struct {
+		KeyName     string `json:"key_name"`
+		RelayURL    string `json:"relay_url"`
+		MasterHost  string `json:"master_host"`
+		TailscaleIP string `json:"tailscale_ip"`
+		Location    string `json:"location"`
+		Password    string `json:"password"`
+	}
+
+	buildMasterBundleDoc := func(body masterBundleCreateReq) (*crypto.MasterBundleDocument, error) {
+		ms.mu.RLock()
+		activeKey := ms.cfg.ActiveKey
+		cfgRelay := ms.cfg.RelayURL
+		ms.mu.RUnlock()
+
+		if body.KeyName == "" {
+			body.KeyName = activeKey
+		}
+		if body.RelayURL == "" {
+			body.RelayURL = cfgRelay
+		}
+		if body.TailscaleIP == "" {
+			body.TailscaleIP = detectLocalTailscaleIP()
+		}
+		return ks.CreateMasterBundleDocument(crypto.MasterBundleOptions{
+			KeyName:     body.KeyName,
+			RelayURL:    body.RelayURL,
+			MasterHost:  body.MasterHost,
+			TailscaleIP: body.TailscaleIP,
+			Location:    body.Location,
+			Password:    body.Password,
+		})
 	}
 
 	mux.HandleFunc("/api/keys/generate", func(w http.ResponseWriter, r *http.Request) {
@@ -1146,6 +1180,45 @@ func main() {
 			filterPat = "*.veyonauth"
 		}
 		savePath, dlgErr := win32.SaveFileDialog("Save AMURAN Student Onboarding File", defaultFile, filterDesc, filterPat, ext)
+		if dlgErr != nil || savePath == "" {
+			writeJSON(w, 200, map[string]interface{}{"ok": false, "canceled": true})
+			return
+		}
+		docBytes, _ := json.MarshalIndent(doc, "", "  ")
+		if err := os.WriteFile(savePath, docBytes, 0600); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "path": savePath, "format": doc.Format})
+	})
+
+	mux.HandleFunc("/api/master-bundle/create", func(w http.ResponseWriter, r *http.Request) {
+		var body masterBundleCreateReq
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		doc, err := buildMasterBundleDoc(body)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, doc)
+	})
+
+	mux.HandleFunc("/api/master-bundle/save-as", func(w http.ResponseWriter, r *http.Request) {
+		var body masterBundleCreateReq
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		doc, err := buildMasterBundleDoc(body)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		defaultFile := doc.KeyName + ".amuranmaster"
+		savePath, dlgErr := win32.SaveFileDialog("Export AMURAN Android View-Only Master Bundle", defaultFile, "AMURAN Master Bundle (*.amuranmaster)", "*.amuranmaster", "amuranmaster")
 		if dlgErr != nil || savePath == "" {
 			writeJSON(w, 200, map[string]interface{}{"ok": false, "canceled": true})
 			return

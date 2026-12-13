@@ -289,10 +289,10 @@ func (a *agentRuntime) gracefulMasterStop(reason string) {
 		mh := a.mutexHandle
 		a.mutexHandle = 0
 		a.mu.Unlock()
-		_ = saveConfig(cfgCopy)
 		_ = win32.RemoveStartupRunKey("AMURANAgent")
 		_ = win32.RemoveStartupRunKey("AMURANAgentGuardian")
 		_ = win32.RemoveKeepAliveTask("AMURANStudentKeepAlive")
+		_ = saveConfig(cfgCopy)
 		if rc != nil {
 			_ = rc.Close()
 		}

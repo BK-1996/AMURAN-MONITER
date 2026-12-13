@@ -8,7 +8,7 @@ $iconPath   = $env:AMURAN_ICON_PATH
 $logoPath   = $env:AMURAN_LOGO_PATH
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "AMURAN Monitor v2.2 Setup Wizard"
+$form.Text = "AMURAN Monitor v3.1 Setup Wizard"
 $form.Size = New-Object System.Drawing.Size(540, 415)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
@@ -60,7 +60,7 @@ $btnBack.Location = New-Object System.Drawing.Point(246, 12)
 $bottomPanel.Controls.Add($btnBack)
 
 $wmLbl = New-Object System.Windows.Forms.Label
-$wmLbl.Text = "AMURAN Monitor v2.2 - Developer: BK"
+$wmLbl.Text = "AMURAN Monitor v3.1 - Developer: BK"
 $wmLbl.Font = New-Object System.Drawing.Font("Segoe UI", 8)
 $wmLbl.ForeColor = [System.Drawing.Color]::DimGray
 $wmLbl.Location = New-Object System.Drawing.Point(14, 18)
@@ -144,7 +144,7 @@ $p0.Controls.Add($wTitle)
 
 $wDesc = New-Object System.Windows.Forms.Label
 $wDesc.Font = $regFont
-$wDesc.Text = "This wizard will install AMURAN Monitor v2.2 tailored to the exact role of this PC:`n`n  - Student PC: Lightweight background endpoint (Import Key only)`n  - Master PC: Streamlined Monitoring Console + AMURAN Configurator`n  - Both: Dual-Role Master with Parent Master privacy toggles`n`nProtected by 4096-bit RSA, ECDH P-256, AES-256-GCM & .amuranauth isolation.`nTo continue, click Next."
+$wDesc.Text = "This wizard will install AMURAN Monitor v3.1 tailored to the exact role of this PC:`n`n  - Student PC: Lightweight background endpoint (Import Key only)`n  - Master PC: Streamlined Monitoring Console + AMURAN Configurator`n  - Both: Dual-Role Master with Parent Master privacy toggles`n`nProtected by 4096-bit RSA, ECDH P-256, AES-256-GCM & .amuranauth isolation.`nTo continue, click Next."
 $wDesc.Location = New-Object System.Drawing.Point(192, 92)
 $wDesc.Size = New-Object System.Drawing.Size(318, 210)
 $p0.Controls.Add($wDesc)
@@ -388,7 +388,7 @@ $btnNext.Add_Click({
         } else {
             $chkLaunch.Text = "Launch AMURAN Monitor now"
         }
-        $fDesc.Text = "AMURAN Monitor v2.2 has been installed to:`n$dest`n`nInstalled Role: $($role.ToUpper())`nClick Finish to close Setup."
+        $fDesc.Text = "AMURAN Monitor v3.1 has been installed to:`n$dest`n`nInstalled Role: $($role.ToUpper())`nClick Finish to close Setup."
         Show-Step 4
         return
     }

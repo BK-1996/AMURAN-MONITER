@@ -1,0 +1,542 @@
+package com.bk.amuran.core;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.PrivateKey;
+import java.security.PublicKey;
+import java.security.interfaces.ECPublicKey;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * AMURAN Monitor v3.1 Android View-Only Master Client.
+ *
+ * Strictly View-Only by architecture:
+ *  - Role is always Master (never registers as a Student agent).
+ *  - Only FeatureRemoteView (a18e545b-1321-4d4e-ac34-adc421c6e9c8) and
+ *    FeatureScreenshot (d5ee3aac-2a87-4d05-b827-0c20344490bd) exist in this client.
+ *  - Zero remote mouse/keyboard/lock/power/app/file control APIs exist or can be sent.
+ */
+public final class AmuranMasterClient {
+
+    public static final String FEATURE_REMOTE_VIEW = "a18e545b-1321-4d4e-ac34-adc421c6e9c8";
+    public static final String FEATURE_SCREENSHOT = "d5ee3aac-2a87-4d05-b827-0c20344490bd";
+
+    public interface Observer {
+        void onRelayStatusChanged(boolean connected, String detail);
+        void onAgentsChanged();
+        void onAgentFrameUpdated(String agentId);
+        void onError(String message);
+    }
+
+    public static final class AgentState {
+        public String id = "";
+        public String hostname = "";
+        public String username = "";
+        public String os = "";
+        public String localIp = "";
+        public String tailscaleIp = "";
+        public String location = "";
+        public String connectionMode = "relay";
+        public String keyName = "";
+        public boolean online = false;
+        public boolean e2eeActive = false;
+        public String role = "";
+        public int screenWidth = 0;
+        public int screenHeight = 0;
+        public byte[] latestJpeg = null;
+        public long lastFrameAt = 0L;
+    }
+
+    private static final class PendingAuth {
+        KeyPair ecdhPair;
+        byte[] challenge;
+        String agentId;
+        String agentEcdhPub;
+    }
+
+    private static final class E2EESession {
+        String sessionId;
+        SecretKeySpec aesKey;
+        AtomicLong sendSeq = new AtomicLong(0);
+    }
+
+    private final String masterId;
+    private final Observer observer;
+    private final ExecutorService ioExec = Executors.newCachedThreadPool();
+
+    private AmuranCrypto.MasterBundle identity;
+    private PrivateKey rsaPriv;
+
+    private volatile String relayUrl = "";
+    private volatile String customRoomId = "";
+    private volatile String customRoomSecret = "";
+    private volatile boolean running = false;
+    private volatile boolean relayConnected = false;
+
+    private SimpleWsClient relayConn;
+    private final Map<String, SimpleWsClient> lanConns = new ConcurrentHashMap<>();
+    private final Map<String, AgentState> agents = new ConcurrentHashMap<>();
+    private final Map<String, PendingAuth> pendingByChallenge = new ConcurrentHashMap<>();
+    private final Map<String, E2EESession> sessionsByAgent = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastAuthAttemptAt = new ConcurrentHashMap<>();
+
+    public AmuranMasterClient(String masterId, Observer observer) {
+        this.masterId = (masterId != null && !masterId.isEmpty())
+                ? masterId
+                : ("android-master-" + Long.toHexString(System.currentTimeMillis() & 0xFFFFFL));
+        this.observer = observer;
+    }
+
+    public synchronized void setIdentity(AmuranCrypto.MasterBundle bundle) throws Exception {
+        this.identity = bundle;
+        this.rsaPriv = AmuranCrypto.parsePrivateKeyPem(bundle.privateKeyPem);
+        if (bundle.fingerprint == null || bundle.fingerprint.isEmpty()) {
+            PublicKey pub = AmuranCrypto.parsePublicKeyPem(bundle.publicKeyPem);
+            bundle.fingerprint = AmuranCrypto.publicKeyFingerprint(pub);
+        }
+        if (bundle.roomId == null || bundle.roomId.isEmpty()) {
+            bundle.roomId = bundle.fingerprint;
+        }
+        if ((relayUrl == null || relayUrl.isEmpty()) && bundle.relayUrl != null && !bundle.relayUrl.isEmpty()) {
+            relayUrl = bundle.relayUrl;
+        }
+    }
+
+    public AmuranCrypto.MasterBundle getIdentity() {
+        return identity;
+    }
+
+    public String getMasterId() {
+        return masterId;
+    }
+
+    public String getEffectiveRoomId() {
+        if (customRoomId != null && !customRoomId.isEmpty()) return customRoomId;
+        return identity != null ? identity.roomId : "";
+    }
+
+    public String getEffectiveRoomSecret() {
+        if (customRoomSecret != null && !customRoomSecret.isEmpty()) return customRoomSecret;
+        return identity != null ? identity.roomSecret : "";
+    }
+
+    public String getRelayUrl() {
+        return relayUrl;
+    }
+
+    public boolean isRelayConnected() {
+        return relayConnected;
+    }
+
+    public void configureTransport(String newRelayUrl, String roomId, String roomSecret) {
+        this.relayUrl = newRelayUrl != null ? newRelayUrl.trim() : "";
+        this.customRoomId = roomId != null ? roomId.trim() : "";
+        this.customRoomSecret = roomSecret != null ? roomSecret.trim() : "";
+        reconnectRelay();
+    }
+
+    public void startRelayLoop() {
+        if (running) {
+            reconnectRelay();
+            return;
+        }
+        running = true;
+        Thread t = new Thread(() -> {
+            while (running) {
+                String rUrl = relayUrl;
+                String room = getEffectiveRoomId();
+                if (rUrl == null || rUrl.isEmpty() || room.isEmpty() || rsaPriv == null) {
+                    try { Thread.sleep(1000); } catch (InterruptedException ignored) { break; }
+                    continue;
+                }
+                try {
+                    String base = rUrl.endsWith("/") ? rUrl.substring(0, rUrl.length() - 1) : rUrl;
+                    StringBuilder wsUrl = new StringBuilder(base)
+                            .append("/ws/master?room=").append(URLEncoder.encode(room, "UTF-8"))
+                            .append("&id=").append(URLEncoder.encode(masterId, "UTF-8"));
+                    String sec = getEffectiveRoomSecret();
+                    if (!sec.isEmpty()) {
+                        String admit = AmuranCrypto.computeRoomAdmitTag(sec, room);
+                        wsUrl.append("&admit=").append(URLEncoder.encode(admit, "UTF-8"));
+                    }
+
+                    final Object lock = new Object();
+                    SimpleWsClient client = new SimpleWsClient(wsUrl.toString(), new SimpleWsClient.Listener() {
+                        @Override
+                        public void onOpen(SimpleWsClient c) {
+                            relayConn = c;
+                            relayConnected = true;
+                            if (observer != null) observer.onRelayStatusChanged(true, rUrl);
+                        }
+
+                        @Override
+                        public void onMessage(SimpleWsClient c, String text) {
+                            handleIncomingEnvelope(c, text, "relay");
+                        }
+
+                        @Override
+                        public void onClose(SimpleWsClient c, String reason) {
+                            if (relayConn == c) relayConn = null;
+                            relayConnected = false;
+                            if (observer != null) observer.onRelayStatusChanged(false, reason);
+                            synchronized (lock) { lock.notifyAll(); }
+                        }
+                    });
+                    client.connect(5000);
+                    synchronized (lock) {
+                        while (running && client.isOpen() && rUrl.equals(relayUrl) && room.equals(getEffectiveRoomId())) {
+                            lock.wait(1000);
+                        }
+                    }
+                    client.close("reconnect");
+                } catch (Exception ex) {
+                    relayConnected = false;
+                    if (observer != null) {
+                        observer.onRelayStatusChanged(false, ex.getMessage() != null ? ex.getMessage() : "Relay offline");
+                    }
+                }
+                if (running) {
+                    try { Thread.sleep(1500); } catch (InterruptedException ignored) { break; }
+                }
+            }
+        }, "AmuranRelayLoop");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    public void reconnectRelay() {
+        SimpleWsClient c = relayConn;
+        if (c != null) {
+            ioExec.execute(() -> c.close("reconfigure"));
+        }
+    }
+
+    public List<Map<String, Object>> scanLanAgentsSync() {
+        List<Map<String, Object>> found = new ArrayList<>();
+        Map<String, Boolean> seen = new ConcurrentHashMap<>();
+        try (DatagramSocket sock = new DatagramSocket()) {
+            sock.setBroadcast(true);
+            sock.setSoTimeout(1100);
+            byte[] probe = "AMURAN_DISCOVER".getBytes(StandardCharsets.US_ASCII);
+            try {
+                sock.send(new DatagramPacket(probe, probe.length, InetAddress.getByName("255.255.255.255"), 12101));
+            } catch (Exception ignored) {}
+
+            try {
+                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    NetworkInterface iface = ifaces.nextElement();
+                    if (!iface.isUp() || iface.isLoopback()) continue;
+                    for (InterfaceAddress ia : iface.getInterfaceAddresses()) {
+                        InetAddress bcast = ia.getBroadcast();
+                        if (bcast != null) {
+                            try {
+                                sock.send(new DatagramPacket(probe, probe.length, bcast, 12101));
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            byte[] buf = new byte[2048];
+            long deadline = System.currentTimeMillis() + 1200;
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    sock.receive(pkt);
+                    String raw = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
+                    Map<String, Object> beacon = MiniJson.parseObject(raw);
+                    String aid = MiniJson.str(beacon, "agent_id");
+                    if (!aid.isEmpty() && seen.putIfAbsent(aid, Boolean.TRUE) == null) {
+                        beacon.put("host", pkt.getAddress().getHostAddress());
+                        found.add(beacon);
+                        int port = MiniJson.numInt(beacon, "port", 12100);
+                        connectLanAgent(aid, pkt.getAddress().getHostAddress(), port);
+                    }
+                } catch (Exception timeoutOrBad) {
+                    break;
+                }
+            }
+        } catch (Exception ex) {
+            if (observer != null) observer.onError("LAN scan error: " + ex.getMessage());
+        }
+        return found;
+    }
+
+    public void connectLanAgent(String agentIdHint, String host, int port) {
+        if (host == null || host.trim().isEmpty()) return;
+        int p = port > 0 ? port : 12100;
+        String key = (agentIdHint != null && !agentIdHint.isEmpty()) ? agentIdHint : (host + ":" + p);
+        SimpleWsClient existing = lanConns.get(key);
+        if (existing != null && existing.isOpen()) return;
+
+        ioExec.execute(() -> {
+            try {
+                String url = "ws://" + host.trim() + ":" + p + "/ws";
+                SimpleWsClient c = new SimpleWsClient(url, new SimpleWsClient.Listener() {
+                    @Override
+                    public void onOpen(SimpleWsClient client) {
+                        lanConns.put(key, client);
+                        try {
+                            sendEnvelope(client, "auth_request", agentIdHint != null ? agentIdHint : "", "", null);
+                        } catch (Exception ignored) {}
+                    }
+
+                    @Override
+                    public void onMessage(SimpleWsClient client, String text) {
+                        handleIncomingEnvelope(client, text, "lan");
+                    }
+
+                    @Override
+                    public void onClose(SimpleWsClient client, String reason) {
+                        lanConns.remove(key, client);
+                        if (agentIdHint != null && agents.containsKey(agentIdHint)) {
+                            AgentState st = agents.get(agentIdHint);
+                            if (st != null && "lan".equals(st.connectionMode)) {
+                                st.online = false;
+                                if (observer != null) observer.onAgentsChanged();
+                            }
+                        }
+                    }
+                });
+                c.connect(3500);
+            } catch (Exception ex) {
+                if (observer != null) observer.onError("LAN connect failed (" + host + ":" + p + "): " + ex.getMessage());
+            }
+        });
+    }
+
+    public List<AgentState> getAgentsSnapshot() {
+        return new ArrayList<>(agents.values());
+    }
+
+    public AgentState getAgent(String agentId) {
+        return agentId != null ? agents.get(agentId) : null;
+    }
+
+    /**
+     * Requests or stops live view-only screen stream for the given agent (FeatureRemoteView).
+     */
+    public void requestRemoteView(String agentId, boolean start) {
+        sendViewOnlyFeature(agentId, FEATURE_REMOTE_VIEW, start ? "start" : "stop");
+    }
+
+    /**
+     * Requests a single fresh encrypted screenshot frame from the given agent (FeatureScreenshot).
+     */
+    public void requestScreenshot(String agentId) {
+        sendViewOnlyFeature(agentId, FEATURE_SCREENSHOT, "trigger");
+    }
+
+    private void sendViewOnlyFeature(String agentId, String featureUid, String action) {
+        if (!FEATURE_REMOTE_VIEW.equals(featureUid) && !FEATURE_SCREENSHOT.equals(featureUid)) {
+            return; // Enforce View-Only contract
+        }
+        ioExec.execute(() -> {
+            try {
+                E2EESession sess = sessionsByAgent.get(agentId);
+                if (sess == null || sess.aesKey == null) return;
+                Map<String, Object> cmd = new LinkedHashMap<>();
+                cmd.put("feature_uid", featureUid);
+                cmd.put("action", action);
+                long seq = sess.sendSeq.incrementAndGet();
+                String ct = AmuranCrypto.sealMessage(sess.aesKey, AmuranCrypto.DIR_MASTER_TO_AGENT, seq,
+                        MiniJson.stringify(cmd).getBytes(StandardCharsets.UTF_8));
+
+                Map<String, Object> pkt = new LinkedHashMap<>();
+                pkt.put("session_id", sess.sessionId);
+                pkt.put("seq", seq);
+                pkt.put("inner_type", "feature");
+                pkt.put("ciphertext_b64", ct);
+
+                SimpleWsClient c = pickConnForAgent(agentId);
+                if (c != null && c.isOpen()) {
+                    sendEnvelope(c, "encrypted", agentId, getEffectiveRoomId(), pkt);
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    public void shutdown() {
+        running = false;
+        SimpleWsClient rc = relayConn;
+        if (rc != null) rc.close("shutdown");
+        for (SimpleWsClient c : lanConns.values()) c.close("shutdown");
+        lanConns.clear();
+        ioExec.shutdownNow();
+    }
+
+    private SimpleWsClient pickConnForAgent(String agentId) {
+        SimpleWsClient lan = lanConns.get(agentId);
+        if (lan != null && lan.isOpen()) return lan;
+        AgentState st = agents.get(agentId);
+        if (st != null && !st.localIp.isEmpty()) {
+            SimpleWsClient byHost = lanConns.get(st.localIp + ":12100");
+            if (byHost != null && byHost.isOpen()) return byHost;
+        }
+        return relayConn;
+    }
+
+    private void handleIncomingEnvelope(SimpleWsClient conn, String rawJson, String mode) {
+        try {
+            Map<String, Object> env = MiniJson.parseObject(rawJson);
+            String type = MiniJson.str(env, "type");
+            String from = MiniJson.str(env, "from");
+            Map<String, Object> payload = MiniJson.obj(env, "payload");
+
+            switch (type) {
+                case "register":
+                case "heartbeat": {
+                    if (payload == null) return;
+                    String aid = MiniJson.str(payload, "id");
+                    if (aid.isEmpty()) aid = from;
+                    if (aid.isEmpty()) return;
+
+                    AgentState st = agents.computeIfAbsent(aid, k -> new AgentState());
+                    st.id = aid;
+                    st.hostname = MiniJson.str(payload, "hostname");
+                    st.username = MiniJson.str(payload, "username");
+                    st.os = MiniJson.str(payload, "os");
+                    st.localIp = MiniJson.str(payload, "local_ip");
+                    st.tailscaleIp = MiniJson.str(payload, "tailscale_ip");
+                    st.location = MiniJson.str(payload, "location");
+                    st.connectionMode = !MiniJson.str(payload, "connection_mode").isEmpty()
+                            ? MiniJson.str(payload, "connection_mode") : mode;
+                    st.keyName = MiniJson.str(payload, "key_name");
+                    st.online = MiniJson.bool(payload, "online", true);
+                    st.e2eeActive = MiniJson.bool(payload, "e2ee_active", false);
+                    st.screenWidth = MiniJson.numInt(payload, "screen_width", st.screenWidth);
+                    st.screenHeight = MiniJson.numInt(payload, "screen_height", st.screenHeight);
+                    if ("lan".equals(mode)) lanConns.put(aid, conn);
+                    if (observer != null) observer.onAgentsChanged();
+
+                    E2EESession sess = sessionsByAgent.get(aid);
+                    if (sess == null && rsaPriv != null) {
+                        long now = System.currentTimeMillis();
+                        Long lastTry = lastAuthAttemptAt.get(aid);
+                        if (lastTry == null || (now - lastTry) > 3500) {
+                            lastAuthAttemptAt.put(aid, now);
+                            sendEnvelope(conn, "auth_request", aid, getEffectiveRoomId(), null);
+                        }
+                    }
+                    break;
+                }
+                case "agent_offline": {
+                    String aid = payload != null ? MiniJson.str(payload, "id") : from;
+                    AgentState st = agents.get(aid);
+                    if (st != null) {
+                        st.online = false;
+                        st.e2eeActive = false;
+                    }
+                    sessionsByAgent.remove(aid);
+                    if (observer != null) observer.onAgentsChanged();
+                    break;
+                }
+                case "auth_challenge": {
+                    if (payload == null || rsaPriv == null || identity == null) return;
+                    String cid = MiniJson.str(payload, "challenge_id");
+                    String chB64 = MiniJson.str(payload, "challenge");
+                    String agentEcdh = MiniJson.str(payload, "agent_ecdh_pub");
+                    byte[] chBytes = Base64.getDecoder().decode(chB64);
+
+                    KeyPair kp = AmuranCrypto.generateECDHKey();
+                    String masterEcdh = AmuranCrypto.ecdhPublic65BBase64((ECPublicKey) kp.getPublic());
+                    byte[] transcript = AmuranCrypto.buildAuthTranscript(chBytes, agentEcdh, masterEcdh, masterId);
+                    String signature = AmuranCrypto.signChallenge(rsaPriv, transcript);
+
+                    PendingAuth pa = new PendingAuth();
+                    pa.ecdhPair = kp;
+                    pa.challenge = chBytes;
+                    pa.agentId = from;
+                    pa.agentEcdhPub = agentEcdh;
+                    pendingByChallenge.put(cid, pa);
+
+                    Map<String, Object> resp = new LinkedHashMap<>();
+                    resp.put("challenge_id", cid);
+                    resp.put("key_name", identity.keyName);
+                    resp.put("fingerprint", identity.fingerprint);
+                    resp.put("master_ecdh_pub", masterEcdh);
+                    resp.put("signature", signature);
+                    sendEnvelope(conn, "auth_response", from, getEffectiveRoomId(), resp);
+                    break;
+                }
+                case "auth_result": {
+                    if (payload == null) return;
+                    String cid = MiniJson.str(payload, "challenge_id");
+                    boolean ok = MiniJson.bool(payload, "ok", false);
+                    PendingAuth pa = pendingByChallenge.remove(cid);
+                    if (!ok || pa == null) {
+                        if (!ok && observer != null) {
+                            observer.onError("Auth rejected by " + from + ": " + MiniJson.str(payload, "message"));
+                        }
+                        return;
+                    }
+                    E2EESession sess = new E2EESession();
+                    sess.sessionId = MiniJson.str(payload, "session_id");
+                    sess.aesKey = AmuranCrypto.deriveAesGcmKey(pa.ecdhPair.getPrivate(), pa.agentEcdhPub, pa.challenge);
+                    sessionsByAgent.put(from, sess);
+                    AgentState st = agents.computeIfAbsent(from, k -> new AgentState());
+                    st.id = from;
+                    st.e2eeActive = true;
+                    st.online = true;
+                    st.role = MiniJson.str(payload, "role");
+                    if (observer != null) observer.onAgentsChanged();
+                    break;
+                }
+                case "encrypted": {
+                    if (payload == null) return;
+                    E2EESession sess = sessionsByAgent.get(from);
+                    if (sess == null || sess.aesKey == null) return;
+                    String innerType = MiniJson.str(payload, "inner_type");
+                    long seq = MiniJson.numLong(payload, "seq", 0);
+                    String ctB64 = MiniJson.str(payload, "ciphertext_b64");
+                    byte[] plain = AmuranCrypto.openMessage(sess.aesKey, AmuranCrypto.DIR_AGENT_TO_MASTER, seq, ctB64);
+                    if ("frame".equals(innerType) || "screenshot".equals(innerType)) {
+                        Map<String, Object> frame = MiniJson.parseObject(new String(plain, StandardCharsets.UTF_8));
+                        byte[] jpeg = Base64.getDecoder().decode(MiniJson.str(frame, "data_b64"));
+                        AgentState st = agents.computeIfAbsent(from, k -> new AgentState());
+                        st.id = from;
+                        st.latestJpeg = jpeg;
+                        st.screenWidth = MiniJson.numInt(frame, "width", st.screenWidth);
+                        st.screenHeight = MiniJson.numInt(frame, "height", st.screenHeight);
+                        st.lastFrameAt = System.currentTimeMillis();
+                        st.online = true;
+                        st.e2eeActive = true;
+                        if (observer != null) observer.onAgentFrameUpdated(from);
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        } catch (Exception ex) {
+            if (observer != null) observer.onError("Protocol error: " + ex.getMessage());
+        }
+    }
+
+    private void sendEnvelope(SimpleWsClient c, String type, String to, String room, Object payload) throws Exception {
+        Map<String, Object> env = new LinkedHashMap<>();
+        env.put("type", type);
+        env.put("from", masterId);
+        if (to != null && !to.isEmpty()) env.put("to", to);
+        if (room != null && !room.isEmpty()) env.put("room", room);
+        if (payload != null) env.put("payload", payload);
+        c.sendText(MiniJson.stringify(env));
+    }
+}

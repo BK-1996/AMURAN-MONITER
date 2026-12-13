@@ -67,7 +67,7 @@ func shouldIncludeForRole(relSlash, role string) bool {
 func installFiles(installDir, role string, noShortcut bool) error {
 	role = normalizeRole(role)
 	fmt.Println("================================================================")
-	fmt.Println("               AMURAN MONITOR v2.2 - SETUP WIZARD")
+	fmt.Println("               AMURAN MONITOR v3.1 - SETUP WIZARD")
 	fmt.Println("                     Acting Developer: BK")
 	fmt.Println("================================================================")
 	fmt.Printf("Target Directory : %s\n", installDir)
@@ -233,7 +233,7 @@ func registerUninstall(installDir, role string) {
 
 	entries := [][3]string{
 		{"DisplayName", "REG_SZ", displayName},
-		{"DisplayVersion", "REG_SZ", "2.2.0"},
+		{"DisplayVersion", "REG_SZ", "3.1.0"},
 		{"Publisher", "REG_SZ", "BK"},
 		{"InstallLocation", "REG_SZ", installDir},
 		{"DisplayIcon", "REG_SZ", ico},

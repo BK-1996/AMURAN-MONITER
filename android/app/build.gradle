@@ -1,0 +1,31 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.bk.amuran'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.bk.amuran"
+        minSdk 26
+        targetSdk 34
+        versionCode 310
+        versionName "3.1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    // Zero third-party runtime dependencies: pure Android SDK + standard JCE cryptography
+}

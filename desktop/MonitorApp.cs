@@ -401,7 +401,7 @@ namespace AmuranDesktop
             footDock.Children.Add(wm);
 
             var footTxt = new TextBlock { Foreground = Theme.Muted, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-            footTxt.Inlines.Add("AMURAN Monitor v2.2 (Native Desktop) · Reference Architecture: ");
+            footTxt.Inlines.Add("AMURAN Monitor v3.1 (Native Desktop) · Reference Architecture: ");
             var hl = new Hyperlink(new Run("Veyon (GPLv2)")) { NavigateUri = new Uri("https://github.com/veyon/veyon"), Foreground = Theme.Accent };
             hl.RequestNavigate += (s, e) => NativeUI.OpenExternalUrl(e.Uri.AbsoluteUri);
             footTxt.Inlines.Add(hl);
@@ -525,7 +525,7 @@ namespace AmuranDesktop
         {
             var dlg = new Window
             {
-                Title = "About AMURAN Monitor v2.2",
+                Title = "About AMURAN Monitor v3.1",
                 Width = 560,
                 Height = 400,
                 Owner = this,
@@ -542,7 +542,7 @@ namespace AmuranDesktop
             var bmp = NativeUI.LoadPng(System.IO.Path.Combine(_baseDir, "ui", "assets", "amuran-logo.png"));
             if (bmp != null) hdr.Children.Add(new Image { Source = bmp, Width = 48, Height = 48, Margin = new Thickness(0, 0, 14, 0) });
             var htxt = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            htxt.Children.Add(new TextBlock { Text = "AMURAN Monitor v2.2 (Native Desktop App)", FontSize = 16, FontWeight = FontWeights.Bold });
+            htxt.Children.Add(new TextBlock { Text = "AMURAN Monitor v3.1 (Native Desktop App)", FontSize = 16, FontWeight = FontWeights.Bold });
             htxt.Children.Add(new TextBlock { Text = "Acting Developer: BK", Foreground = Theme.Accent, FontSize = 13, FontWeight = FontWeights.SemiBold });
             hdr.Children.Add(htxt);
             sp.Children.Add(hdr);

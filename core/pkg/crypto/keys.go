@@ -109,6 +109,49 @@ type OnboardingOptions struct {
 	CoMasters          []AuthorizedMaster
 }
 
+// MasterBundleDocument (.amuranmaster) exports a Master private+public keypair, RoomID, RoomSecret,
+// and Relay/LAN connection metadata so Android (or secondary View-Only Master devices) can pair cleanly.
+type MasterBundleDocument struct {
+	Version           int    `json:"version"`
+	Format            string `json:"format"` // "amuran-master-v1"
+	Role              string `json:"role"`   // "view_only_master"
+	KeyName           string `json:"key_name"`
+	PasswordProtected bool   `json:"password_protected,omitempty"`
+	SaltB64           string `json:"salt_b64,omitempty"`
+	EncryptedPayload  string `json:"encrypted_payload,omitempty"`
+	PrivateKeyPEM     string `json:"private_key_pem,omitempty"`
+	PublicKeyPEM      string `json:"public_key_pem,omitempty"`
+	Fingerprint       string `json:"fingerprint,omitempty"`
+	RoomID            string `json:"room_id,omitempty"`
+	RoomSecret        string `json:"room_secret,omitempty"`
+	RelayURL          string `json:"relay_url,omitempty"`
+	MasterHost        string `json:"master_host,omitempty"`
+	TailscaleIP       string `json:"tailscale_ip,omitempty"`
+	Location          string `json:"location,omitempty"`
+	CreatedAt         string `json:"created_at"`
+}
+
+type masterBundleSecretPayload struct {
+	PrivateKeyPEM string `json:"private_key_pem"`
+	PublicKeyPEM  string `json:"public_key_pem"`
+	Fingerprint   string `json:"fingerprint"`
+	RoomID        string `json:"room_id"`
+	RoomSecret    string `json:"room_secret"`
+	RelayURL      string `json:"relay_url,omitempty"`
+	MasterHost    string `json:"master_host,omitempty"`
+	TailscaleIP   string `json:"tailscale_ip,omitempty"`
+}
+
+// MasterBundleOptions configures .amuranmaster bundle export for Android view-only pairing.
+type MasterBundleOptions struct {
+	KeyName     string
+	RelayURL    string
+	MasterHost  string
+	TailscaleIP string
+	Location    string
+	Password    string
+}
+
 var ErrPasswordRequired = errors.New("import password is required for this onboarding document")
 var ErrWrongPassword = errors.New("incorrect import password")
 
@@ -754,6 +797,166 @@ func ParseOnboardingDocumentWithPassword(data []byte, password string) (*Onboard
 			PublicKeyPEM: doc.PublicKeyPEM,
 			Fingerprint:  doc.Fingerprint,
 		}}
+	}
+	return &doc, nil
+}
+
+func sealJSONWithPassword(v interface{}, password string) (string, string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", "", err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", "", err
+	}
+	aesKey := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+	block, err := aes.NewCipher(aesKey)
+	if err != nil {
+		return "", "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", "", err
+	}
+	sealed := append(nonce, gcm.Seal(nil, nonce, raw, nil)...)
+	return base64.StdEncoding.EncodeToString(salt), base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func openJSONWithPassword(saltB64, encryptedB64, password string, out interface{}) error {
+	salt, err1 := base64.StdEncoding.DecodeString(saltB64)
+	sealed, err2 := base64.StdEncoding.DecodeString(encryptedB64)
+	if err1 != nil || err2 != nil || len(sealed) < 16 {
+		return errors.New("corrupted encrypted payload")
+	}
+	aesKey := pbkdf2SHA256([]byte(password), salt, pbkdf2Iterations, 32)
+	block, err := aes.NewCipher(aesKey)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
+	ns := gcm.NonceSize()
+	if len(sealed) < ns {
+		return errors.New("invalid encrypted nonce")
+	}
+	plain, err := gcm.Open(nil, sealed[:ns], sealed[ns:], nil)
+	if err != nil {
+		return ErrWrongPassword
+	}
+	return json.Unmarshal(plain, out)
+}
+
+// CreateMasterBundleDocument exports a Master private key + RoomSecret bundle (.amuranmaster) for Android View-Only pairing.
+func (ks *KeyStore) CreateMasterBundleDocument(opts MasterBundleOptions) (*MasterBundleDocument, error) {
+	if opts.KeyName == "" {
+		return nil, errors.New("key_name is required")
+	}
+	priv, err := ks.LoadPrivateKey(opts.KeyName)
+	if err != nil {
+		return nil, fmt.Errorf("private key %q not found: %w", opts.KeyName, err)
+	}
+	privPEM, err := EncodePrivateKeyPEM(priv)
+	if err != nil {
+		return nil, err
+	}
+	pubPEM, err := EncodePublicKeyPEM(&priv.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	fp := PublicKeyFingerprint(&priv.PublicKey)
+	roomSecret, err := ks.EnsureRoomSecret(opts.KeyName)
+	if err != nil {
+		return nil, err
+	}
+
+	doc := &MasterBundleDocument{
+		Version:   1,
+		Format:    "amuran-master-v1",
+		Role:      "view_only_master",
+		KeyName:   opts.KeyName,
+		Location:  opts.Location,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	if opts.Password != "" {
+		sec := masterBundleSecretPayload{
+			PrivateKeyPEM: string(privPEM),
+			PublicKeyPEM:  string(pubPEM),
+			Fingerprint:   fp,
+			RoomID:        fp,
+			RoomSecret:    roomSecret,
+			RelayURL:      opts.RelayURL,
+			MasterHost:    opts.MasterHost,
+			TailscaleIP:   opts.TailscaleIP,
+		}
+		saltB64, encB64, err := sealJSONWithPassword(sec, opts.Password)
+		if err != nil {
+			return nil, err
+		}
+		doc.PasswordProtected = true
+		doc.SaltB64 = saltB64
+		doc.EncryptedPayload = encB64
+		return doc, nil
+	}
+
+	doc.PrivateKeyPEM = string(privPEM)
+	doc.PublicKeyPEM = string(pubPEM)
+	doc.Fingerprint = fp
+	doc.RoomID = fp
+	doc.RoomSecret = roomSecret
+	doc.RelayURL = opts.RelayURL
+	doc.MasterHost = opts.MasterHost
+	doc.TailscaleIP = opts.TailscaleIP
+	return doc, nil
+}
+
+// ParseMasterBundleDocument decodes an unprotected .amuranmaster bundle (returns ErrPasswordRequired if protected).
+func ParseMasterBundleDocument(data []byte) (*MasterBundleDocument, error) {
+	return ParseMasterBundleDocumentWithPassword(data, "")
+}
+
+// ParseMasterBundleDocumentWithPassword decrypts and validates an .amuranmaster bundle.
+func ParseMasterBundleDocumentWithPassword(data []byte, password string) (*MasterBundleDocument, error) {
+	var doc MasterBundleDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("invalid master bundle document: %w", err)
+	}
+	if doc.PasswordProtected {
+		if password == "" {
+			return &doc, ErrPasswordRequired
+		}
+		var sec masterBundleSecretPayload
+		if err := openJSONWithPassword(doc.SaltB64, doc.EncryptedPayload, password, &sec); err != nil {
+			return nil, err
+		}
+		doc.PrivateKeyPEM = sec.PrivateKeyPEM
+		doc.PublicKeyPEM = sec.PublicKeyPEM
+		doc.Fingerprint = sec.Fingerprint
+		doc.RoomID = sec.RoomID
+		doc.RoomSecret = sec.RoomSecret
+		doc.RelayURL = sec.RelayURL
+		doc.MasterHost = sec.MasterHost
+		doc.TailscaleIP = sec.TailscaleIP
+	}
+	if doc.KeyName == "" || doc.PrivateKeyPEM == "" {
+		return nil, errors.New("master bundle missing key_name or private_key_pem")
+	}
+	priv, err := ParsePrivateKeyPEM([]byte(doc.PrivateKeyPEM))
+	if err != nil {
+		return nil, fmt.Errorf("invalid private key in master bundle: %w", err)
+	}
+	if doc.Fingerprint == "" {
+		doc.Fingerprint = PublicKeyFingerprint(&priv.PublicKey)
+	}
+	if doc.RoomID == "" {
+		doc.RoomID = doc.Fingerprint
 	}
 	return &doc, nil
 }

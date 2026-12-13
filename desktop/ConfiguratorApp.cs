@@ -121,7 +121,7 @@ namespace AmuranDesktop
             DockPanel.SetDock(wm, Dock.Right);
             footDock.Children.Add(wm);
             var fTxt = new TextBlock { Foreground = Theme.Muted, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-            fTxt.Inlines.Add("AMURAN Configurator v2.2 (Native Desktop) · Reference Architecture: ");
+            fTxt.Inlines.Add("AMURAN Configurator v3.1 (Native Desktop) · Reference Architecture: ");
             var hl = new Hyperlink(new Run("Veyon (GPLv2)")) { NavigateUri = new Uri("https://github.com/veyon/veyon"), Foreground = Theme.Accent };
             hl.RequestNavigate += (s, e) => NativeUI.OpenExternalUrl(e.Uri.AbsoluteUri);
             fTxt.Inlines.Add(hl);
@@ -434,6 +434,7 @@ namespace AmuranDesktop
             row3.Children.Add(_docCoMasterName);
             row3.Children.Add(NativeUI.MakeButton(Icons.Folder, "Pick Co-Master PEM...", "normal", (s, e) => BrowseCoMasterPem()));
             row3.Children.Add(NativeUI.MakeButton(Icons.Save, "Create & Save As...", "primary", async (s, e) => await CreateAndSaveOnboardingAsync()));
+            row3.Children.Add(NativeUI.MakeButton(Icons.Download, "Export Android Bundle (.amuranmaster)...", "normal", async (s, e) => await ExportAndroidBundleAsync()));
             row3.Children.Add(NativeUI.MakeButton(Icons.FileDoc, "Preview JSON", "normal", async (s, e) => await PreviewOnboardingAsync()));
             inner.Children.Add(row3);
 
@@ -815,6 +816,22 @@ namespace AmuranDesktop
             if (ApiClient.Bool(d, "canceled", false)) { ShowToast("Save As canceled"); return; }
             ShowToast("Saved onboarding file directly to: " + ApiClient.Str(d, "path"));
             await PreviewOnboardingAsync();
+        }
+
+        private async Task ExportAndroidBundleAsync()
+        {
+            var payload = new Dictionary<string, object>
+            {
+                { "key_name", _docKeyName.Text.Trim() },
+                { "relay_url", _docRelayUrl.Text.Trim() },
+                { "location", _docLocation.Text.Trim() },
+                { "password", _showDocPw ? _docImportPwPlain.Text : _docImportPwBox.Password }
+            };
+            var d = await _api.PostJson("/api/master-bundle/save-as", payload);
+            string err = ApiClient.Str(d, "error");
+            if (!string.IsNullOrEmpty(err)) { ShowToast(err); return; }
+            if (ApiClient.Bool(d, "canceled", false)) { ShowToast("Android bundle export canceled"); return; }
+            ShowToast("Exported Android View-Only Master Bundle to: " + ApiClient.Str(d, "path"));
         }
 
         private async Task PreviewOnboardingAsync()

@@ -3,10 +3,11 @@
            Acting Developer: BK  |  Guide Written by: Antigravity
 ================================================================================
 
-Welcome to AMURAN Monitor (v2.2)!
-This desktop application explains in plain steps how to create your security
-key (.amuranauth primary or .veyonauth compatible), connect Student PCs across
-the same Wi-Fi OR different ISPs (Tailscale / Cloudflare with permission),
+Welcome to AMURAN Monitor (v3.1)!
+This desktop & Android Master application explains in plain steps how to create
+your security key (.amuranauth primary or .veyonauth compatible), export an
+.amuranmaster bundle for the Android View-Only Master app, connect Student PCs
+across the same Wi-Fi OR different ISPs (Tailscale / Cloudflare with permission),
 allow a Co-Master to monitor the same PC, and keep sessions cryptographically
 isolated.
 

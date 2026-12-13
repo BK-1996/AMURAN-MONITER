@@ -296,6 +296,23 @@ async function createOnboardingDoc() {
   toast(`Created ${doc.key_name}.${ext} (${doc.password_protected ? 'Password Protected, ' : ''}${doc.preferred_transport || 'auto'})`);
 }
 
+async function exportAndroidBundle() {
+  const res = await fetch('/api/master-bundle/save-as', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      key_name: document.getElementById('docKeyName').value.trim(),
+      relay_url: document.getElementById('docRelayUrl').value.trim(),
+      location: document.getElementById('docLocation').value.trim(),
+      password: document.getElementById('docImportPassword').value,
+    }),
+  });
+  const data = await res.json();
+  if (data.error) return toast(data.error);
+  if (data.canceled) return toast('Android bundle export canceled');
+  toast(`Exported Android View-Only Master Bundle: ${data.path}`);
+}
+
 async function copyRoomCredentials() {
   const res = await fetch('/api/room/credentials');
   const d = await res.json();

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AmuranTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/amuran_bg</item>
+        <item name="android:colorBackground">@color/amuran_bg</item>
+        <item name="android:statusBarColor">@color/amuran_bg</item>
+        <item name="android:navigationBarColor">@color/amuran_panel</item>
+        <item name="android:textColorPrimary">@color/amuran_text</item>
+        <item name="android:textColorSecondary">@color/amuran_muted</item>
+        <item name="android:colorAccent">@color/amuran_accent</item>
+    </style>
+
+    <style name="AmuranFullscreenTheme" parent="AmuranTheme">
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

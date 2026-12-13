@@ -237,3 +237,45 @@ func TestAmuranAuthPrimaryAndRoomAdmission(t *testing.T) {
 		t.Fatalf("ComputeRoomAdmitTag mismatch: A=%q B=%q other=%q", tagA, tagB, tagOther)
 	}
 }
+
+func TestMasterBundleCreationAndDecryption(t *testing.T) {
+	ks := NewKeyStore(t.TempDir())
+	if _, _, err := ks.GenerateKeyPair("androidmaster"); err != nil {
+		t.Fatalf("GenerateKeyPair failed: %v", err)
+	}
+	doc, err := ks.CreateMasterBundleDocument(MasterBundleOptions{
+		KeyName:     "androidmaster",
+		RelayURL:    "wss://demo.trycloudflare.com/ws",
+		MasterHost:  "192.168.1.50",
+		TailscaleIP: "100.64.0.25",
+		Location:    "Lab-Android",
+		Password:    "BundlePass!99",
+	})
+	if err != nil {
+		t.Fatalf("CreateMasterBundleDocument failed: %v", err)
+	}
+	if doc.Format != "amuran-master-v1" || doc.Role != "view_only_master" || !doc.PasswordProtected {
+		t.Fatalf("unexpected master bundle header: %+v", doc)
+	}
+	if doc.PrivateKeyPEM != "" || doc.RoomSecret != "" {
+		t.Fatalf("password-protected master bundle must not leak plaintext key or room_secret")
+	}
+
+	raw, _ := json.Marshal(doc)
+	if _, err := ParseMasterBundleDocument(raw); !errors.Is(err, ErrPasswordRequired) {
+		t.Fatalf("expected ErrPasswordRequired, got %v", err)
+	}
+	if _, err := ParseMasterBundleDocumentWithPassword(raw, "wrong"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("expected ErrWrongPassword, got %v", err)
+	}
+	dec, err := ParseMasterBundleDocumentWithPassword(raw, "BundlePass!99")
+	if err != nil {
+		t.Fatalf("ParseMasterBundleDocumentWithPassword failed: %v", err)
+	}
+	if dec.PrivateKeyPEM == "" || dec.RoomID == "" || dec.RoomSecret == "" || dec.RelayURL != "wss://demo.trycloudflare.com/ws" {
+		t.Fatalf("decrypted master bundle missing fields: %+v", dec)
+	}
+	if _, err := ParsePrivateKeyPEM([]byte(dec.PrivateKeyPEM)); err != nil {
+		t.Fatalf("ParsePrivateKeyPEM failed on decrypted bundle: %v", err)
+	}
+}
