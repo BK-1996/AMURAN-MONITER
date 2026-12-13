@@ -174,22 +174,14 @@
       <span id="tsBadge" class="badge hidden">Tailscale</span>
     </div>
     <div class="tabs">
-      <button class="tab active" data-tab="monitor">
-        <svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-        Monitoring
+      <button id="bothModeBtn" class="tab hidden" onclick="openBothPrivacyModal()" title="Control Parent Master monitoring & remote control on this Dual-Role PC">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        Student Self-Mode
       </button>
-      <button class="tab" data-tab="keys">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-        Keys &amp; Onboarding
-      </button>
-      <button class="tab" data-tab="network">
-        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        Network &amp; Relay
-      </button>
-      <button class="tab" data-tab="security">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
-        Security Audit
-      </button>
+      <a class="tab" href="/configurator.html" target="_blank" style="text-decoration:none;" title="Open AMURAN Configurator (Keys, Onboarding, Relay, Defaults)">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        AMURAN Configurator
+      </a>
       <button class="tab" onclick="openAbout()">
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
         About
@@ -275,108 +267,13 @@
       <div id="emptyMonitor" class="panel-box" style="text-align:center; padding:44px;">
         <h3 style="justify-content:center;">No Student Endpoints Connected</h3>
         <p style="color:var(--muted); font-size:13px; max-width:580px; margin:8px auto;">
-          Go to <b>Keys &amp; Onboarding</b> to generate a 4096-bit RSA key (or import an existing Veyon key), download a <code>.veyonauth</code> file, and run <code>amuran-agent.exe</code> in the same folder on any Student PC.
+          Use <b>AMURAN Configurator</b> to generate your 4096-bit RSA key, configure Relay/LAN settings, and export a password-protected <code>.veyonauth</code> file for Student PCs.
         </p>
         <div class="row" style="justify-content:center; margin-top:16px;">
-          <button class="btn primary" onclick="switchTab('keys')">Setup Keys &amp; Onboarding</button>
-          <button class="btn" onclick="switchTab('network')">Scan LAN / Configure Relay</button>
+          <a class="btn primary" href="/configurator.html" target="_blank">Open AMURAN Configurator</a>
         </div>
       </div>
       <div id="computerGrid" class="grid"></div>
-    </section>
-
-    <section id="tab-keys" class="hidden">
-      <div class="panel-box">
-        <h3>1. Generate New 4096-bit RSA Key Pair (Veyon PEM Compatible)</h3>
-        <div class="row">
-          <input id="newKeyName" placeholder="Key name (e.g. classroom1)" />
-          <button class="btn primary" onclick="generateKey()">Generate 4096-bit RSA Pair</button>
-          <button class="btn" onclick="importSystemKeys()">Import Real Veyon Keys (C:\ProgramData\Veyon\keys)</button>
-          <button class="btn" onclick="copyRoomId()">Copy Room ID (for Co-Master)</button>
-        </div>
-      </div>
-
-      <div class="panel-box">
-        <h3>2. Import Real Veyon .PEM Key File</h3>
-        <div class="row">
-          <input id="importKeyName" placeholder="Key name" />
-          <input type="file" accept=".pem" onchange="loadPemFile(event)" />
-          <button class="btn primary" onclick="importPem()">Import PEM</button>
-        </div>
-        <textarea id="importPemText" rows="4" placeholder="Paste -----BEGIN PRIVATE KEY----- or -----BEGIN PUBLIC KEY----- PEM here..."></textarea>
-      </div>
-
-      <div class="panel-box">
-        <h3>3. Installed Authentication Keys</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Type</th><th>Bits</th><th>SHA-256 Fingerprint</th><th>Actions</th></tr></thead>
-          <tbody id="keysTable"></tbody>
-        </table></div>
-      </div>
-
-      <div class="panel-box">
-        <h3>4. Create Student Onboarding Document (.veyonauth) — Dual-Master Supported</h3>
-        <p style="color:var(--muted); font-size:12px; margin-top:0;">
-          Bundle your Primary Master public key plus an optional <b>Co-Master</b> public key so two teachers/admins can monitor and control the same PC simultaneously with independent E2EE sessions.
-        </p>
-        <div class="row">
-          <input id="docKeyName" placeholder="Primary Key (default: active)" />
-          <input id="docRelayUrl" placeholder="Relay URL (e.g. wss://... or ws://127.0.0.1:8443)" style="min-width:250px;" />
-          <input id="docLocation" placeholder="Classroom / Location" value="Lab-01" />
-        </div>
-        <div class="row">
-          <input id="docImportPassword" type="password" placeholder="Import &amp; Uninstall Password (recommended)" style="min-width:260px;" />
-          <select id="docNetworkMode" title="Default Student Network Mode">
-            <option value="auto">Default: Any Network (WAN + LAN + Tailscale)</option>
-            <option value="lan_only">LAN Only</option>
-          </select>
-        </div>
-        <div class="row">
-          <input id="docCoMasterName" placeholder="Optional Co-Master Key Name" />
-          <input type="file" accept=".pem" onchange="loadCoMasterPem(event)" title="Optional Co-Master Public PEM" />
-          <button class="btn primary" onclick="createOnboardingDoc()">Create &amp; Download .veyonauth</button>
-        </div>
-        <textarea id="docCoMasterPem" rows="3" placeholder="(Optional) Paste Co-Master Public Key PEM here if allowing a second Master..."></textarea>
-        <textarea id="docPreview" rows="6" readonly placeholder="Generated .veyonauth document JSON will appear here..." style="margin-top:8px;"></textarea>
-      </div>
-    </section>
-
-    <section id="tab-network" class="hidden">
-      <div class="panel-box">
-        <h3>WAN Cross-ISP Relay Configuration</h3>
-        <div class="row">
-          <input id="relayUrlInput" placeholder="ws://127.0.0.1:8443" style="min-width:280px;" />
-          <input id="roomIdInput" placeholder="Shared Room ID (for Co-Master)" style="min-width:260px;" />
-          <button class="btn primary" onclick="saveRelay()">Save &amp; Connect</button>
-          <button class="btn" onclick="copyRoomId()">Copy Room ID</button>
-        </div>
-      </div>
-
-      <div class="panel-box">
-        <h3>LAN / Tailscale Direct Endpoints &amp; Auto-Discovery</h3>
-        <div class="row">
-          <input id="compName" placeholder="PC Name (e.g. Lab-PC-01)" />
-          <input id="compHost" placeholder="LAN IP or Tailscale 100.x.y.z" />
-          <input id="compPort" type="number" value="12100" style="width:85px;" />
-          <input id="compMac" placeholder="MAC (for WOL)" />
-          <button class="btn primary" onclick="addComputer()">Add &amp; Connect</button>
-          <button class="btn" onclick="scanLAN()">Scan LAN (UDP :12101)</button>
-        </div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Host</th><th>Port</th><th>MAC</th><th>Action</th></tr></thead>
-          <tbody id="dirTable"></tbody>
-        </table></div>
-      </div>
-    </section>
-
-    <section id="tab-security" class="hidden">
-      <div class="panel-box">
-        <h3>AMURAN Monitor — Live Security Posture &amp; Anti-Hijack Controls</h3>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Security Layer</th><th>Mechanism Enforced</th><th>Status</th></tr></thead>
-          <tbody id="auditTable"></tbody>
-        </table></div>
-      </div>
     </section>
 
     <div class="workspace-watermark">AMURAN MONITOR · BK</div>
@@ -433,6 +330,27 @@
         <div class="row" style="justify-content:flex-end; margin:0;">
           <button class="btn danger" onclick="respondPermission(false)">Deny Request</button>
           <button class="btn primary" onclick="respondPermission(true)">Approve Permission</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTH-MODE STUDENT SELF PRIVACY MODAL (ONLY SHOWN WHEN INSTALLED AS BOTH) -->
+  <div id="bothPrivacyModal" class="modal-backdrop">
+    <div class="modal" style="max-width:520px;">
+      <div class="modal-header">
+        <span style="font-weight:700;">Student Self-Mode (Both PC Privacy Controls)</span>
+        <button class="btn" onclick="document.getElementById('bothPrivacyModal').classList.remove('open')">Close</button>
+      </div>
+      <div style="padding:20px; font-size:13px; line-height:1.6;">
+        <p style="margin-top:0; color:var(--muted);">Because this PC is installed in <b>Both (Master + Student)</b> mode, you can control how your Parent Master monitors and controls this workstation.</p>
+        <div id="bothModalStatus" style="padding:10px;background:#101915;border:1px solid var(--border);border-radius:8px;margin-bottom:12px;">Checking local endpoint...</div>
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0;cursor:pointer;"><input type="checkbox" id="bmContinuous" /> Allow Continuous Screen Monitoring</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0;cursor:pointer;"><input type="checkbox" id="bmPaused" /> Pause Screen Sharing Temporarily</label>
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0;cursor:pointer;"><input type="checkbox" id="bmRemote" /> Allow Parent Master Remote Control</label>
+        <div class="row" style="justify-content:space-between; margin-top:14px; margin-bottom:0;">
+          <a class="btn" href="/configurator.html" target="_blank">Enroll Parent Key</a>
+          <button class="btn primary" onclick="saveBothModalPrivacy()">Apply Privacy Settings</button>
         </div>
       </div>
     </div>

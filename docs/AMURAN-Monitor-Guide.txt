@@ -11,71 +11,76 @@ Master (Co-Master) to monitor the same PC, and keep everything safe.
 --------------------------------------------------------------------------------
 WHAT IS IN YOUR INSTALL FOLDER?
 --------------------------------------------------------------------------------
-  AMURAN-Monitor.exe     -> Double-click to launch AMURAN Monitor!
-  amuran-uninstall.exe   -> Cleanly removes AMURAN Monitor & shortcuts.
-  bin\amuran-master.exe  -> Teacher/Master console engine.
-  bin\amuran-agent.exe   -> Student PC background app.
-  bin\amuran-relay.exe   -> Cross-ISP bridge server (no VPN needed).
-  bin\amuran-cli.exe     -> Command-line tool for key & file management.
-  docs\                  -> This guide, security notes, and IT signing script.
-  config\                -> Default settings.
-  SHA256SUMS.txt         -> Official file fingerprints to verify integrity.
+Running AMURAN-Monitor-Setup.exe opens the graphical Windows Setup Wizard
+where you choose the role of the computer:
+  1. Student PC Only -> Installs ONLY the background Student Agent, Key Import
+                        tool, and Uninstaller (zero Master/Config options).
+  2. Master PC Only  -> Installs AMURAN Monitor (clean Monitoring Console) and
+                        AMURAN Configurator (Keys, Defaults, Relay, .veyonauth).
+  3. Both (Dual-Role)-> Installs Master Console, AMURAN Configurator, AND Student
+                        Agent with local "Student Self-Mode" privacy toggles.
+
+Main Files:
+  AMURAN-Monitor.exe      -> Double-click to open Monitoring Console (or Import UI on Student PC)
+  AMURAN-Configurator.exe -> Supporting app to manage Keys, Defaults, Relay & .veyonauth
+  amuran-uninstall.exe    -> Protected Uninstaller (requires Master permission / password)
+  bin\amuran-master.exe   -> Teacher/Master console engine (Master / Both role)
+  bin\amuran-agent.exe    -> Low-RAM Student PC background app (Student / Both role)
+  bin\amuran-relay.exe    -> Cross-ISP bridge server (Master / Both role)
+  config\install-role.json-> Locked PC role chosen at installation
+  SHA256SUMS.txt          -> Official file fingerprints to verify integrity
 
 --------------------------------------------------------------------------------
-STEP 1: OPEN AMURAN MONITOR (TEACHER / MASTER PC)
+STEP 1: OPEN AMURAN CONFIGURATOR (TEACHER / MASTER PC)
 --------------------------------------------------------------------------------
-1. Double-click "AMURAN Monitor" on your Desktop (or AMURAN-Monitor.exe).
-2. Your browser automatically opens: http://127.0.0.1:8080
+1. Double-click "AMURAN Configurator" on your Desktop (or click "AMURAN
+   Configurator" inside AMURAN Monitor).
+2. Configure General Defaults, LAN/Relay settings, and Keys without cluttering
+   the main Monitoring screen.
 
 --------------------------------------------------------------------------------
 STEP 2: GENERATE YOUR SECURITY KEY (OR IMPORT A REAL VEYON KEY)
 --------------------------------------------------------------------------------
-Click the "Keys & Onboarding" tab at the top:
+Inside AMURAN Configurator -> "Authentication Keys":
 
   OPTION A — Create a New Key (Easiest):
-    1. Type a simple name (example: class1) in box 1.
-    2. Click "Generate 4096-bit RSA Pair".
-    3. Your key is created and automatically set as Active.
+    1. Type a simple name (example: class1) and click "Generate 4096-bit RSA Pair".
+    2. Your key is created and automatically set as Active.
 
   OPTION B — Use an Existing Veyon Key:
-    * Click "Import Real Veyon Keys (C:\ProgramData\Veyon\keys)" if Veyon
-      is already installed on your PC, OR upload any ".pem" key file in box 2.
+    * Click "Import Real Veyon Keys (C:\ProgramData\Veyon\keys)" or import any
+      ".pem" key file.
 
 --------------------------------------------------------------------------------
 STEP 3: CREATE THE STUDENT CONNECT FILE (.veyonauth) WITH IMPORT PASSWORD
 --------------------------------------------------------------------------------
-Still in "Keys & Onboarding", scroll to box 4:
+Inside AMURAN Configurator -> "Student Onboarding":
   1. Key name: leave blank (uses your Active key) or enter "class1".
-  2. Relay URL:
-     - Testing on same PC:  ws://127.0.0.1:8443
-     - Across different ISPs: run bin\amuran-relay.exe on a public server
-       or tunnel (Cloudflare Tunnel / ngrok) and paste that wss://... address.
+  2. Relay URL (for different ISPs): ws://127.0.0.1:8443 for local tests, or
+     your wss://... address running bin\amuran-relay.exe.
   3. Location: enter a room name (example: Lab-01).
-  4. Import & Uninstall Password (recommended): enter a Master password here.
-     The .veyonauth file is encrypted with AES-256-GCM + PBKDF2-SHA256, and
-     students will need this password to import the key or uninstall offline.
-  5. Default Network Mode: leave on "Default: Any Network (WAN + LAN + Tailscale)"
-     or choose "LAN Only" (you can also toggle this live anytime on the toolbar).
+  4. Import & Uninstall Password (recommended): enter a Master password.
+  5. Default Network Mode: leave on "Any Network" or choose "LAN Only".
   6. Click "Create & Download .veyonauth".
-     This saves a file like "class1.veyonauth" in your Downloads folder.
 
 --------------------------------------------------------------------------------
-STEP 4: AUTOMATED STUDENT PC SETUP (BACKGROUND + AUTO-STARTUP)
+STEP 4: AUTOMATED STUDENT PC SETUP (IMPORT KEY ONLY)
 --------------------------------------------------------------------------------
-1. Copy TWO files into a folder on the Student PC:
-     - bin\amuran-agent.exe
-     - class1.veyonauth
-2. Double-click amuran-agent.exe --background (or run once in terminal):
-     amuran-agent.exe --import class1.veyonauth --background
+1. Run AMURAN-Monitor-Setup.exe on the Student PC and choose "Student PC".
+2. Double-click "AMURAN Student" (or copy class1.veyonauth next to the app),
+   pick the .veyonauth file, and enter the Import Password once.
+3. On a Student-Only PC, students ONLY see the Key Import box and connection
+   status—no settings, stop buttons, or privacy overrides exist.
 
-What happens automatically after entering the Import Password once:
-  * It decrypts the Master public key, saves encrypted settings, and connects
-    over ANY available network (WAN Relay, Tailscale, or local LAN) by default.
-  * It registers Windows auto-startup (HKCU\...\Run\AMURANAgent) so AMURAN
-    starts silently every time Windows starts or reboots.
-  * It runs with low RAM (<64 MB cap) and low CPU (dirty-frame capture skip) in
-    a supervised background watchdog that automatically recovers if interrupted,
-    until the Master clicks "Stop Agent" or approves uninstall.
+--------------------------------------------------------------------------------
+DUAL-ROLE ("BOTH") MODE — PARENT MASTER PRIVACY TOGGLES
+--------------------------------------------------------------------------------
+If a Master PC was installed with the "Both (Master + Student)" role, a
+"Student Self-Mode" button appears in the top bar (and in AMURAN Configurator):
+  - Enroll under a senior Parent Master with their .veyonauth file
+  - Toggle "Allow Continuous Screen Monitoring" or pause sharing anytime
+  - Toggle "Allow Parent Master Remote Control" vs View-Only
+(These options NEVER appear on a Student-Only installation.)
 
 --------------------------------------------------------------------------------
 NETWORK TOGGLE, STOP AGENT & UNINSTALL PERMISSION GUARD

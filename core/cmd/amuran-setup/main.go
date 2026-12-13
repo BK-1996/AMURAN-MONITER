@@ -2,8 +2,9 @@ package main
 
 import (
 	"crypto/sha256"
-	"embed"
 	"encoding/hex"
+	"embed"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -13,33 +14,69 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 //go:embed all:payload
 var payloadFS embed.FS
 
-func main() {
-	defaultDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "AMURAN Monitor")
-	if os.Getenv("LOCALAPPDATA") == "" {
-		home, _ := os.UserHomeDir()
-		defaultDir = filepath.Join(home, "AMURAN Monitor")
+//go:embed wizard.ps1
+var setupWizardPS1 string
+
+func hiddenCmd(name string, args ...string) *exec.Cmd {
+	c := exec.Command(name, args...)
+	// CREATE_NO_WINDOW suppresses the PowerShell console without applying SW_HIDE to WinForms dialogs
+	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
+	return c
+}
+
+func normalizeRole(r string) string {
+	switch strings.ToLower(strings.TrimSpace(r)) {
+	case "student":
+		return "student"
+	case "both":
+		return "both"
+	default:
+		return "master"
 	}
+}
 
-	installDir := flag.String("dir", defaultDir, "Installation directory")
-	noShortcut := flag.Bool("no-shortcut", false, "Skip Desktop/StartMenu shortcuts and registry registration")
-	noPause := flag.Bool("quiet", false, "Do not wait for Enter at the end")
-	flag.Parse()
+func shouldIncludeForRole(relSlash, role string) bool {
+	if role == "both" {
+		return true
+	}
+	if role == "master" {
+		// Master-Only does not need Student Agent background endpoint
+		return relSlash != "bin/amuran-agent.exe"
+	}
+	// Student-Only gets ONLY Student Endpoint, Import launcher, Uninstaller, assets, config, docs
+	switch relSlash {
+	case "AMURAN-Configurator.exe",
+		"bin/amuran-master.exe",
+		"bin/amuran-relay.exe",
+		"bin/amuran-cli.exe",
+		"ui/index.html",
+		"ui/app.js",
+		"ui/configurator.html",
+		"ui/configurator.js":
+		return false
+	}
+	return true
+}
 
+func installFiles(installDir, role string, noShortcut bool) error {
+	role = normalizeRole(role)
 	fmt.Println("================================================================")
 	fmt.Println("               AMURAN MONITOR v2.0 - SETUP WIZARD")
 	fmt.Println("                     Acting Developer: BK")
 	fmt.Println("================================================================")
-	fmt.Printf("Target Directory : %s\n", *installDir)
+	fmt.Printf("Target Directory : %s\n", installDir)
+	fmt.Printf("Selected Role    : %s\n", strings.ToUpper(role))
 	fmt.Println("Security Suite   : RSA-4096 + ECDH P-256 + AES-256-GCM E2EE")
 	fmt.Println("----------------------------------------------------------------")
 
-	if err := os.MkdirAll(*installDir, 0755); err != nil {
-		log.Fatalf("Failed to create install directory: %v", err)
+	if err := os.MkdirAll(installDir, 0755); err != nil {
+		return fmt.Errorf("failed to create install directory: %w", err)
 	}
 
 	var hashes []string
@@ -53,7 +90,11 @@ func main() {
 		if rel == "" {
 			return nil
 		}
-		target := filepath.Join(*installDir, filepath.FromSlash(rel))
+		relSlash := filepath.ToSlash(rel)
+		if !d.IsDir() && !shouldIncludeForRole(relSlash, role) {
+			return nil
+		}
+		target := filepath.Join(installDir, filepath.FromSlash(rel))
 		if d.IsDir() {
 			return os.MkdirAll(target, 0755)
 		}
@@ -68,44 +109,130 @@ func main() {
 			return err
 		}
 		sum := sha256.Sum256(data)
-		hashes = append(hashes, fmt.Sprintf("%s  %s", hex.EncodeToString(sum[:]), filepath.ToSlash(rel)))
+		hashes = append(hashes, fmt.Sprintf("%s  %s", hex.EncodeToString(sum[:]), relSlash))
 		fmt.Printf("  [OK] %s\n", rel)
 		count++
 		return nil
 	})
 	if err != nil {
-		log.Fatalf("Installation failed: %v", err)
+		return fmt.Errorf("installation failed: %w", err)
 	}
 
+	// Persist selected role so Student-Only stays strictly locked and Both enables Dual-Role controls
+	cfgDir := filepath.Join(installDir, "config")
+	_ = os.MkdirAll(cfgDir, 0755)
+	roleBytes, _ := json.MarshalIndent(map[string]string{"role": role}, "", "  ")
+	rolePath := filepath.Join(cfgDir, "install-role.json")
+	if err := os.WriteFile(rolePath, append(roleBytes, '\n'), 0644); err != nil {
+		return err
+	}
+	roleSum := sha256.Sum256(append(roleBytes, '\n'))
+	hashes = append(hashes, fmt.Sprintf("%s  config/install-role.json", hex.EncodeToString(roleSum[:])))
+	fmt.Println("  [OK] config/install-role.json")
+	count++
+
 	sort.Strings(hashes)
-	sumPath := filepath.Join(*installDir, "SHA256SUMS.txt")
+	sumPath := filepath.Join(installDir, "SHA256SUMS.txt")
 	_ = os.WriteFile(sumPath, []byte(strings.Join(hashes, "\n")+"\n"), 0644)
 	fmt.Println("  [OK] SHA256SUMS.txt")
 
-	if !*noShortcut {
-		registerUninstall(*installDir)
-		createShortcuts(*installDir)
+	if !noShortcut {
+		registerUninstall(installDir, role)
+		createShortcuts(installDir, role)
 	}
 
 	fmt.Println("----------------------------------------------------------------")
-	fmt.Printf("Installation Complete! (%d files installed)\n\n", count+1)
-	fmt.Println("Quick Start:")
-	fmt.Println("  1. Double-click 'AMURAN Monitor' on your Desktop.")
-	fmt.Println("  2. Read 'AMURAN-Monitor-Guide.txt' on your Desktop for simple steps.")
-	fmt.Println("  3. To uninstall anytime, use Windows Settings > Apps or run amuran-uninstall.exe.")
-	if !*noPause {
-		fmt.Print("\nPress Enter to finish...")
-		_, _ = fmt.Scanln()
+	fmt.Printf("Installation Complete! (%d files installed)\n", count+1)
+	return nil
+}
+
+func runWizardGUI(defaultDir, defaultRole string) error {
+	tmpDir, err := os.MkdirTemp("", "amuran-setup-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	icoBytes, _ := payloadFS.ReadFile("payload/ui/assets/amuran.ico")
+	pngBytes, _ := payloadFS.ReadFile("payload/ui/assets/amuran-logo.png")
+	icoPath := filepath.Join(tmpDir, "amuran.ico")
+	pngPath := filepath.Join(tmpDir, "amuran-logo.png")
+	if len(icoBytes) > 0 {
+		_ = os.WriteFile(icoPath, icoBytes, 0644)
+	}
+	if len(pngBytes) > 0 {
+		_ = os.WriteFile(pngPath, pngBytes, 0644)
+	}
+
+	selfExe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+
+	psScript := filepath.Join(tmpDir, "wizard.ps1")
+	_ = os.WriteFile(psScript, []byte(setupWizardPS1), 0600)
+
+	cmd := hiddenCmd("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", psScript)
+	cmd.Env = append(os.Environ(),
+		"AMURAN_SETUP_EXE="+selfExe,
+		"AMURAN_DEFAULT_DIR="+defaultDir,
+		"AMURAN_DEFAULT_ROLE="+normalizeRole(defaultRole),
+		"AMURAN_ICON_PATH="+icoPath,
+		"AMURAN_LOGO_PATH="+pngPath,
+	)
+	return cmd.Run()
+}
+
+func main() {
+	defaultDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "AMURAN Monitor")
+	if os.Getenv("LOCALAPPDATA") == "" {
+		home, _ := os.UserHomeDir()
+		defaultDir = filepath.Join(home, "AMURAN Monitor")
+	}
+
+	installDir := flag.String("dir", "", "Installation directory (triggers silent/CLI mode when -quiet is set)")
+	role := flag.String("role", "master", "PC installation role: student | master | both")
+	noShortcut := flag.Bool("no-shortcut", false, "Skip Desktop/StartMenu shortcuts and registry registration")
+	quiet := flag.Bool("quiet", false, "Run headless silent installation without GUI Wizard")
+	flag.Parse()
+
+	if *quiet {
+		target := *installDir
+		if target == "" {
+			target = defaultDir
+		}
+		if err := installFiles(target, *role, *noShortcut); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	startDir := *installDir
+	if startDir == "" {
+		startDir = defaultDir
+	}
+	if err := runWizardGUI(startDir, *role); err != nil {
+		// Fallback to console install if WinForms cannot open
+		if err2 := installFiles(startDir, *role, *noShortcut); err2 != nil {
+			log.Fatal(err2)
+		}
 	}
 }
 
-func registerUninstall(installDir string) {
+func registerUninstall(installDir, role string) {
 	key := `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AMURANMonitor`
 	ico := filepath.Join(installDir, "ui", "assets", "amuran.ico")
 	uninst := filepath.Join(installDir, "amuran-uninstall.exe")
 
+	displayName := "AMURAN Monitor"
+	if role == "student" {
+		displayName = "AMURAN Monitor (Student PC)"
+	} else if role == "both" {
+		displayName = "AMURAN Monitor (Master + Student)"
+	}
+
 	entries := [][3]string{
-		{"DisplayName", "REG_SZ", "AMURAN Monitor"},
+		{"DisplayName", "REG_SZ", displayName},
 		{"DisplayVersion", "REG_SZ", "2.0.0"},
 		{"Publisher", "REG_SZ", "BK"},
 		{"InstallLocation", "REG_SZ", installDir},
@@ -115,12 +242,12 @@ func registerUninstall(installDir string) {
 		{"NoRepair", "REG_DWORD", "1"},
 	}
 	for _, e := range entries {
-		_ = exec.Command("reg", "add", key, "/v", e[0], "/t", e[1], "/d", e[2], "/f").Run()
+		_ = hiddenCmd("reg", "add", key, "/v", e[0], "/t", e[1], "/d", e[2], "/f").Run()
 	}
 	fmt.Println("  [OK] Registered in Windows Apps & Features (Publisher: BK)")
 }
 
-func createShortcuts(installDir string) {
+func createShortcuts(installDir, role string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -128,9 +255,9 @@ func createShortcuts(installDir string) {
 	desktop := filepath.Join(home, "Desktop")
 	ico := filepath.Join(installDir, "ui", "assets", "amuran.ico")
 	launcher := filepath.Join(installDir, "AMURAN-Monitor.exe")
+	configurator := filepath.Join(installDir, "AMURAN-Configurator.exe")
 	uninst := filepath.Join(installDir, "amuran-uninstall.exe")
 
-	// Copy guide to Desktop
 	guideSrc := filepath.Join(installDir, "docs", "AMURAN-Monitor-Guide.txt")
 	if b, err := os.ReadFile(guideSrc); err == nil {
 		_ = os.WriteFile(filepath.Join(desktop, "AMURAN-Monitor-Guide.txt"), b, 0644)
@@ -145,18 +272,28 @@ func createShortcuts(installDir string) {
 			strings.ReplaceAll(installDir, "'", "''"),
 			strings.ReplaceAll(ico, "'", "''"),
 		)
-		_ = exec.Command("powershell", "-NoProfile", "-Command", ps).Run()
+		_ = hiddenCmd("powershell", "-NoProfile", "-Command", ps).Run()
 	}
 
 	if _, err := os.Stat(desktop); err == nil {
-		makeLnk(filepath.Join(desktop, "AMURAN Monitor.lnk"), launcher)
-		fmt.Println("  [OK] Created Desktop shortcut (with AMURAN icon)")
+		if role == "student" {
+			makeLnk(filepath.Join(desktop, "AMURAN Student.lnk"), launcher)
+		} else {
+			makeLnk(filepath.Join(desktop, "AMURAN Monitor.lnk"), launcher)
+			makeLnk(filepath.Join(desktop, "AMURAN Configurator.lnk"), configurator)
+		}
+		fmt.Println("  [OK] Created Desktop shortcuts (with AMURAN icon)")
 	}
 
 	if appData := os.Getenv("APPDATA"); appData != "" {
 		smDir := filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "AMURAN Monitor")
 		_ = os.MkdirAll(smDir, 0755)
-		makeLnk(filepath.Join(smDir, "AMURAN Monitor.lnk"), launcher)
+		if role == "student" {
+			makeLnk(filepath.Join(smDir, "AMURAN Student.lnk"), launcher)
+		} else {
+			makeLnk(filepath.Join(smDir, "AMURAN Monitor.lnk"), launcher)
+			makeLnk(filepath.Join(smDir, "AMURAN Configurator.lnk"), configurator)
+		}
 		makeLnk(filepath.Join(smDir, "Uninstall AMURAN Monitor.lnk"), uninst)
 		fmt.Println("  [OK] Created Start Menu shortcuts")
 	}

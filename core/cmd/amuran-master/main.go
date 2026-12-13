@@ -36,11 +36,14 @@ type ComputerEntry struct {
 }
 
 type MasterConfig struct {
-	MasterID  string          `json:"master_id"`
-	ActiveKey string          `json:"active_key"`
-	RoomID    string          `json:"room_id,omitempty"`
-	RelayURL  string          `json:"relay_url"`
-	Computers []ComputerEntry `json:"computers"`
+	MasterID           string          `json:"master_id"`
+	ActiveKey          string          `json:"active_key"`
+	RoomID             string          `json:"room_id,omitempty"`
+	RelayURL           string          `json:"relay_url"`
+	DefaultAgentPort   int             `json:"default_agent_port,omitempty"`
+	DefaultLocation    string          `json:"default_location,omitempty"`
+	DefaultNetworkMode string          `json:"default_network_mode,omitempty"`
+	Computers          []ComputerEntry `json:"computers"`
 }
 
 type agentSession struct {
@@ -59,9 +62,10 @@ type pendingMasterECDH struct {
 }
 
 type masterServer struct {
-	ks          *crypto.KeyStore
-	cfgPath     string
-	mu          sync.RWMutex
+	ks           *crypto.KeyStore
+	cfgPath      string
+	installRole  string
+	mu           sync.RWMutex
 	cfg         MasterConfig
 	agents      map[string]*protocol.AgentInfo
 	lastSeenAt  map[string]time.Time
@@ -103,6 +107,15 @@ func (ms *masterServer) loadConfig() {
 	ms.cfg = MasterConfig{RelayURL: "ws://127.0.0.1:8443"}
 	if b, err := os.ReadFile(ms.cfgPath); err == nil {
 		_ = json.Unmarshal(b, &ms.cfg)
+	}
+	if ms.cfg.DefaultAgentPort == 0 {
+		ms.cfg.DefaultAgentPort = 12100
+	}
+	if ms.cfg.DefaultLocation == "" {
+		ms.cfg.DefaultLocation = "Lab-01"
+	}
+	if ms.cfg.DefaultNetworkMode != "lan_only" {
+		ms.cfg.DefaultNetworkMode = "auto"
 	}
 	if ms.cfg.MasterID == "" {
 		var rnd [6]byte
@@ -641,6 +654,31 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func detectMasterInstallRole(uiDir string) string {
+	candidates := []string{}
+	if uiDir != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(uiDir), "config", "install-role.json"))
+	}
+	if exe, err := os.Executable(); err == nil {
+		d := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(d, "config", "install-role.json"),
+			filepath.Join(filepath.Dir(d), "config", "install-role.json"),
+		)
+	}
+	for _, p := range candidates {
+		if b, err := os.ReadFile(p); err == nil {
+			var doc struct {
+				Role string `json:"role"`
+			}
+			if json.Unmarshal(b, &doc) == nil && (doc.Role == "master" || doc.Role == "both" || doc.Role == "student") {
+				return doc.Role
+			}
+		}
+	}
+	return "master"
+}
+
 func main() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(96 << 20)
@@ -652,6 +690,7 @@ func main() {
 	home, _ := os.UserHomeDir()
 	cfgPath := filepath.Join(home, ".amuran-monitor", "master-config.json")
 	ms := newMasterServer(ks, cfgPath)
+	ms.installRole = detectMasterInstallRole(*uiDir)
 	ms.startRelayLoop()
 	ms.startReaperLoop()
 
@@ -666,10 +705,14 @@ func main() {
 		defer ms.mu.RUnlock()
 		_, realVeyonErr := os.Stat(crypto.RealVeyonSystemKeyDir())
 		writeJSON(w, 200, map[string]interface{}{
-			"product":             "AMURAN Monitor",
-			"version":             "2.0.0",
-			"developer":           "BK",
-			"master_id":           ms.cfg.MasterID,
+			"product":              "AMURAN Monitor",
+			"version":              "2.0.0",
+			"developer":            "BK",
+			"install_role":         ms.installRole,
+			"default_agent_port":   ms.cfg.DefaultAgentPort,
+			"default_location":     ms.cfg.DefaultLocation,
+			"default_network_mode": ms.cfg.DefaultNetworkMode,
+			"master_id":            ms.cfg.MasterID,
 			"active_key":          ms.cfg.ActiveKey,
 			"active_fingerprint":  ms.activeFingerprint(),
 			"room_id":             ms.effectiveRoomID(),
@@ -946,6 +989,103 @@ func main() {
 		writeJSON(w, 200, map[string]string{"relay_url": ms.cfg.RelayURL, "room_id": ms.effectiveRoomID()})
 	})
 
+	mux.HandleFunc("/api/config/defaults", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			MasterID           string `json:"master_id"`
+			DefaultAgentPort   int    `json:"default_agent_port"`
+			DefaultLocation    string `json:"default_location"`
+			DefaultNetworkMode string `json:"default_network_mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		ms.mu.Lock()
+		if body.MasterID != "" {
+			ms.cfg.MasterID = body.MasterID
+		}
+		if body.DefaultAgentPort > 0 && body.DefaultAgentPort <= 65535 {
+			ms.cfg.DefaultAgentPort = body.DefaultAgentPort
+		}
+		if body.DefaultLocation != "" {
+			ms.cfg.DefaultLocation = body.DefaultLocation
+		}
+		if body.DefaultNetworkMode == "lan_only" || body.DefaultNetworkMode == "auto" {
+			ms.cfg.DefaultNetworkMode = body.DefaultNetworkMode
+		}
+		cfgCopy := ms.cfg
+		ms.mu.Unlock()
+		ms.saveConfig()
+		writeJSON(w, 200, map[string]interface{}{"ok": true, "config": cfgCopy})
+	})
+
+	mux.HandleFunc("/api/both-privacy", func(w http.ResponseWriter, r *http.Request) {
+		if ms.installRole != "both" {
+			writeJSON(w, 403, map[string]interface{}{"ok": false, "error": "Student Self-Mode is only available when installed as Both (Master + Student)"})
+			return
+		}
+		ms.mu.RLock()
+		agentPort := ms.cfg.DefaultAgentPort
+		ms.mu.RUnlock()
+		if agentPort == 0 {
+			agentPort = 12100
+		}
+		cl := &http.Client{Timeout: 3 * time.Second}
+		base := fmt.Sprintf("http://127.0.0.1:%d", agentPort)
+		if r.Method == "GET" {
+			resp, err := cl.Get(base + "/health")
+			if err != nil {
+				writeJSON(w, 200, map[string]interface{}{"ok": false, "agent_online": false, "error": "Local Student Agent not running on port " + fmt.Sprint(agentPort)})
+				return
+			}
+			defer resp.Body.Close()
+			var health map[string]interface{}
+			_ = json.NewDecoder(resp.Body).Decode(&health)
+			health["agent_online"] = true
+			health["ok"] = true
+			writeJSON(w, 200, health)
+			return
+		}
+		if r.Method == "POST" {
+			bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 16*1024))
+			resp, err := cl.Post(base+"/privacy", "application/json", strings.NewReader(string(bodyBytes)))
+			if err != nil {
+				writeJSON(w, 502, map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+			defer resp.Body.Close()
+			var out map[string]interface{}
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			writeJSON(w, resp.StatusCode, out)
+			return
+		}
+		writeJSON(w, 405, map[string]string{"error": "GET or POST required"})
+	})
+
+	mux.HandleFunc("/api/both-import", func(w http.ResponseWriter, r *http.Request) {
+		if ms.installRole != "both" {
+			writeJSON(w, 403, map[string]interface{}{"ok": false, "error": "Only available in Both mode"})
+			return
+		}
+		ms.mu.RLock()
+		agentPort := ms.cfg.DefaultAgentPort
+		ms.mu.RUnlock()
+		if agentPort == 0 {
+			agentPort = 12100
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(r.Body, 2*1024*1024))
+		cl := &http.Client{Timeout: 10 * time.Second}
+		resp, err := cl.Post(fmt.Sprintf("http://127.0.0.1:%d/import", agentPort), "application/json", strings.NewReader(string(bodyBytes)))
+		if err != nil {
+			writeJSON(w, 502, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		defer resp.Body.Close()
+		var out map[string]interface{}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		writeJSON(w, resp.StatusCode, out)
+	})
+
 	mux.HandleFunc("/api/computers/scan", func(w http.ResponseWriter, r *http.Request) {
 		found := scanLANAgents()
 		for _, item := range found {
@@ -1111,6 +1251,9 @@ func main() {
 	})
 
 	if *uiDir != "" {
+		mux.HandleFunc("/configurator", func(w http.ResponseWriter, r *http.Request) {
+			http.ServeFile(w, r, filepath.Join(*uiDir, "configurator.html"))
+		})
 		mux.Handle("/", http.FileServer(http.Dir(*uiDir)))
 	} else {
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

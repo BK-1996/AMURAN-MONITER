@@ -42,12 +42,42 @@ type AgentConfig struct {
 	AuthorizedMasters []crypto.AuthorizedMaster `json:"authorized_masters"`
 	RelayURL          string                    `json:"relay_url"`
 	Location          string                    `json:"location"`
-	ListenAddr        string                    `json:"listen_addr"`
-	NetworkMode       string                    `json:"network_mode,omitempty"`
-	AdminHashB64      string                    `json:"admin_hash_b64,omitempty"`
-	StartupEnabled    bool                      `json:"startup_enabled,omitempty"`
-	MasterStopped     bool                      `json:"master_stopped,omitempty"`
-	ReadOnly          bool                      `json:"read_only,omitempty"`
+	ListenAddr         string                    `json:"listen_addr"`
+	NetworkMode        string                    `json:"network_mode,omitempty"`
+	AdminHashB64       string                    `json:"admin_hash_b64,omitempty"`
+	StartupEnabled     bool                      `json:"startup_enabled,omitempty"`
+	MasterStopped      bool                      `json:"master_stopped,omitempty"`
+	ReadOnly           bool                      `json:"read_only,omitempty"`
+	InstallRole        string                    `json:"install_role,omitempty"`
+	MonitoringPaused   bool                      `json:"monitoring_paused,omitempty"`
+	ContinuousMonitor  bool                      `json:"continuous_monitor,omitempty"`
+	AllowRemoteControl bool                      `json:"allow_remote_control,omitempty"`
+}
+
+type installRoleDoc struct {
+	Role string `json:"role"`
+}
+
+func readInstalledRoleFromDisk() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	for _, candidate := range []string{
+		filepath.Join(dir, "config", "install-role.json"),
+		filepath.Join(filepath.Dir(dir), "config", "install-role.json"),
+	} {
+		if b, err := os.ReadFile(candidate); err == nil {
+			var r installRoleDoc
+			if json.Unmarshal(b, &r) == nil {
+				if r.Role == "student" || r.Role == "both" || r.Role == "master" {
+					return r.Role
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func configPath() string {
@@ -60,15 +90,36 @@ func configPath() string {
 
 func loadConfig() AgentConfig {
 	cfg := AgentConfig{
-		Location:    "Classroom",
-		ListenAddr:  ":12100",
-		NetworkMode: "auto",
+		Location:           "Classroom",
+		ListenAddr:         ":12100",
+		NetworkMode:        "auto",
+		ContinuousMonitor:  true,
+		AllowRemoteControl: true,
 	}
 	if b, err := os.ReadFile(configPath()); err == nil {
+		// Unmarshal over defaults; explicit bools in JSON overwrite cleanly.
+		var rawMap map[string]interface{}
+		_ = json.Unmarshal(b, &rawMap)
 		_ = json.Unmarshal(b, &cfg)
+		if _, hasCM := rawMap["continuous_monitor"]; !hasCM {
+			cfg.ContinuousMonitor = true
+		}
+		if _, hasRC := rawMap["allow_remote_control"]; !hasRC {
+			cfg.AllowRemoteControl = true
+		}
 	}
 	if cfg.NetworkMode != "lan_only" {
 		cfg.NetworkMode = "auto"
+	}
+	if diskRole := readInstalledRoleFromDisk(); diskRole != "" {
+		cfg.InstallRole = diskRole
+	} else if cfg.InstallRole != "both" {
+		cfg.InstallRole = "student"
+	}
+	if cfg.InstallRole != "both" {
+		cfg.MonitoringPaused = false
+		cfg.ContinuousMonitor = true
+		cfg.AllowRemoteControl = !cfg.ReadOnly
 	}
 	if cfg.AgentID == "" {
 		var rnd [6]byte
@@ -353,6 +404,54 @@ func (a *agentRuntime) roomID() string {
 	return a.cfg.Fingerprint
 }
 
+func (a *agentRuntime) effectiveRole() string {
+	a.mu.RLock()
+	r := a.cfg.InstallRole
+	a.mu.RUnlock()
+	if r == "both" {
+		return "both"
+	}
+	return "student"
+}
+
+func (a *agentRuntime) isPrivacyPaused() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.cfg.InstallRole != "both" {
+		return false
+	}
+	return a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor
+}
+
+func (a *agentRuntime) controlsBlocked() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.cfg.ReadOnly {
+		return true
+	}
+	if a.cfg.InstallRole == "both" && (!a.cfg.AllowRemoteControl || a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor) {
+		return true
+	}
+	return false
+}
+
+func (a *agentRuntime) broadcastHeartbeatToSessions() {
+	a.mu.RLock()
+	var conns []*ws.Conn
+	seen := make(map[*ws.Conn]bool)
+	for _, s := range a.sessions {
+		if s.Conn != nil && !seen[s.Conn] {
+			seen[s.Conn] = true
+			conns = append(conns, s.Conn)
+		}
+	}
+	a.mu.RUnlock()
+	b, _ := protocol.MakeEnvelope("heartbeat", a.cfg.AgentID, "", a.roomID(), a.info("local"))
+	for _, c := range conns {
+		_ = c.WriteText(b)
+	}
+}
+
 func (a *agentRuntime) info(mode string) protocol.AgentInfo {
 	host, _ := os.Hostname()
 	uname := os.Getenv("USERNAME")
@@ -385,11 +484,15 @@ func (a *agentRuntime) info(mode string) protocol.AgentInfo {
 		MAC:             mac,
 		KeyName:         a.cfg.KeyName,
 		KeyFingerprint:  a.cfg.Fingerprint,
-		Location:        a.cfg.Location,
-		ConnectionMode:  mode,
-		NetworkMode:     a.cfg.NetworkMode,
-		StartupEnabled:  a.cfg.StartupEnabled,
-		ScreenWidth:     w,
+		Location:           a.cfg.Location,
+		ConnectionMode:     mode,
+		NetworkMode:        a.cfg.NetworkMode,
+		StartupEnabled:     a.cfg.StartupEnabled,
+		InstallRole:        a.cfg.InstallRole,
+		MonitoringPaused:   a.cfg.InstallRole == "both" && (a.cfg.MonitoringPaused || !a.cfg.ContinuousMonitor),
+		ContinuousMonitor:  a.cfg.InstallRole != "both" || a.cfg.ContinuousMonitor,
+		AllowRemoteControl: (a.cfg.InstallRole != "both" && !a.cfg.ReadOnly) || (a.cfg.InstallRole == "both" && a.cfg.AllowRemoteControl && !a.cfg.ReadOnly),
+		ScreenWidth:        w,
 		ScreenHeight:    h,
 		Locked:          a.locked,
 		DemoActive:      a.demoActive,
@@ -513,8 +616,8 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				}
 				a.mu.RUnlock()
 
-				if len(targets) == 0 {
-					continue // FAIL-CLOSED
+				if len(targets) == 0 || a.isPrivacyPaused() {
+					continue // FAIL-CLOSED or paused in Both mode
 				}
 
 				interval := 2500 * time.Millisecond
@@ -691,7 +794,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 					a.executeFeature(sess, cmd)
 				}
 			case "input":
-				if a.cfg.ReadOnly {
+				if a.controlsBlocked() {
 					continue
 				}
 				var ev protocol.InputEvent
@@ -888,7 +991,7 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		win32.ShowTextMessage("AMURAN Monitor — Identify User", fmt.Sprintf("PC: %s\nUser: %s\nLocation: %s", info.Hostname, info.Username, info.Location))
 
 	case protocol.FeatureStartApp:
-		if a.cfg.ReadOnly {
+		if a.controlsBlocked() {
 			return
 		}
 		if appCmd, ok := cmd.Arguments["command"].(string); ok && appCmd != "" {
@@ -947,6 +1050,9 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		}
 
 	case protocol.FeatureScreenshot:
+		if a.isPrivacyPaused() {
+			return
+		}
 		if jpegBytes, w, h, err := win32.CaptureScreenJPEG(90); err == nil {
 			b, _ := json.Marshal(protocol.ScreenFrame{
 				AgentID:   a.cfg.AgentID,
@@ -960,17 +1066,17 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 		}
 
 	case protocol.FeaturePowerDown, protocol.FeaturePowerDownNow:
-		if !a.cfg.ReadOnly {
+		if !a.controlsBlocked() {
 			_ = win32.PowerDown()
 		}
 
 	case protocol.FeatureReboot:
-		if !a.cfg.ReadOnly {
+		if !a.controlsBlocked() {
 			_ = win32.Reboot()
 		}
 
 	case protocol.FeatureUserLogoff:
-		if !a.cfg.ReadOnly {
+		if !a.controlsBlocked() {
 			_ = win32.Logoff()
 		}
 
@@ -1091,44 +1197,122 @@ func startLANDiscoveryResponder(rt *agentRuntime) {
 	}()
 }
 
-const agentStatusHTML = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>AMURAN Monitor Student Agent</title>
+// Strict Student-Only UI: ONLY shows key import + read-only connection indicator (zero settings/stop/privacy controls).
+const studentOnlyStatusHTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>AMURAN Monitor — Student Onboarding</title>
 <style>
 body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;padding:30px;}
-.box{max-width:560px;margin:0 auto;background:#0B110E;border:1px solid #1B2B23;border-radius:10px;padding:24px;}
-h2{margin:0 0 8px;color:#10B981;} p{color:#7F9F8E;font-size:13px;}
-.stat{padding:10px;background:#101915;border:1px solid #1B2B23;border-radius:6px;margin:12px 0;font-size:13px;}
-input,button{padding:8px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:6px;}
-button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;}
-.warn{background:#231313;border-color:#5b2323;color:#fca5a5;}
+.box{max-width:500px;margin:24px auto;background:#0B110E;border:1px solid #1B2B23;border-radius:12px;padding:24px;}
+h2{margin:0 0 6px;color:#10B981;} p{color:#7F9F8E;font-size:13px;line-height:1.5;}
+.stat{padding:12px;background:#101915;border:1px solid #1B2B23;border-radius:8px;margin:14px 0;font-size:13px;}
+.pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(16,185,129,0.16);color:#34D399;border:1px solid rgba(16,185,129,0.35);}
+input,button{padding:9px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:8px;font-size:13px;}
+button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;}
 </style></head><body><div class="box">
-<h2>AMURAN Monitor — Student Endpoint</h2>
-<p>Protected by RSA-4096 + ECDH P-256 + AES-256-GCM (Developer: BK)</p>
+<h2>AMURAN Monitor — Student PC</h2>
+<p>Protected Classroom Endpoint (RSA-4096 + E2EE · Developer: BK)</p>
+<div id="info" class="stat">Checking status...</div>
+<h3 style="margin-bottom:6px;font-size:14px;">Import Master Key File (.veyonauth)</h3>
+<p style="margin-top:0;">Select the <code>.veyonauth</code> file from your teacher and enter the Import Password.</p>
+<input type="file" id="doc" accept=".veyonauth,.json" style="width:100%;box-sizing:border-box;" /><br>
+<input type="password" id="pw" placeholder="Import Password" style="width:260px;" />
+<button onclick="imp()">Import &amp; Connect</button>
+<p id="msg" style="min-height:18px;color:#34D399;"></p>
+<script>
+async function load(){
+  try{
+    const r=await fetch('/health');const d=await r.json();
+    const ok=(d.authorized_count>0);
+    const active=(d.active_masters?d.active_masters.length:0);
+    document.getElementById('info').innerHTML=
+      '<b>PC:</b> '+d.hostname+' &nbsp; <span class="pill">'+(ok?(active>0?'Monitored by Master':'Key Installed · Auto-Connecting'):'Awaiting Master Key')+'</span>';
+  }catch(_){}
+}
+async function imp(){
+  const f=document.getElementById('doc').files[0];if(!f)return;
+  const txt=await f.text();const pw=document.getElementById('pw').value||'';
+  const r=await fetch('/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doc:txt,password:pw})});
+  const d=await r.json();
+  const el=document.getElementById('msg');
+  el.style.color=d.ok?'#34D399':'#FCA5A5';
+  el.textContent=d.ok?'Connected! Automatic startup is active.':('Error: '+d.error);
+  load();
+}
+load();setInterval(load,4000);
+</script></div></body></html>`
+
+// Both-Mode UI: Master PC that also acts as a monitored endpoint can control parent Master consent & privacy.
+const bothModeAgentHTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>AMURAN Monitor — Dual Role Student Settings</title>
+<style>
+body{background:#050807;color:#ECFDF5;font-family:Segoe UI,sans-serif;margin:0;padding:30px;}
+.box{max-width:580px;margin:0 auto;background:#0B110E;border:1px solid #1B2B23;border-radius:12px;padding:24px;}
+h2{margin:0 0 6px;color:#10B981;} p{color:#7F9F8E;font-size:13px;}
+.stat{padding:10px 12px;background:#101915;border:1px solid #1B2B23;border-radius:6px;margin:12px 0;font-size:13px;}
+label.chk{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px;cursor:pointer;}
+input[type="file"],input[type="password"],button{padding:8px 12px;border-radius:6px;border:1px solid #1B2B23;background:#050807;color:#ECFDF5;margin-top:6px;}
+button{background:#10B981;color:#04120C;font-weight:700;cursor:pointer;border:none;}
+.warn{background:#231313;border:1px solid #5b2323;color:#fca5a5;}
+</style></head><body><div class="box">
+<h2>AMURAN Monitor — Both Mode (Parent Master Link)</h2>
+<p>This PC is installed in <b>Both (Master + Student)</b> mode (Developer: BK).</p>
 <div id="info" class="stat">Loading status...</div>
-<h3>Import Onboarding Document (.veyonauth)</h3>
+<h3>Parent Master Privacy &amp; Monitoring Consent</h3>
+<label class="chk"><input type="checkbox" id="cContinuous" /> Allow Continuous Monitoring by Parent Master</label>
+<label class="chk"><input type="checkbox" id="cPaused" /> Pause Screen Sharing to Parent Master</label>
+<label class="chk"><input type="checkbox" id="cRemote" /> Allow Parent Master Remote Control (Mouse, Keyboard, Apps)</label>
+<button onclick="savePrivacy()">Save Privacy Preferences</button>
+<p id="privMsg"></p>
+<hr style="border-color:#1B2B23;margin:16px 0;">
+<h3>Import Parent Master Key (.veyonauth)</h3>
 <input type="file" id="doc" accept=".veyonauth,.json" /><br>
 <input type="password" id="pw" placeholder="Import Password (if protected)" style="width:260px;" />
-<button onclick="imp()">Import &amp; Auto-Connect</button>
+<button onclick="imp()">Import &amp; Connect</button>
 <p id="msg"></p>
-<hr style="border-color:#1B2B23;margin:18px 0;">
-<h3>Stop Student Agent (Requires Master Permission)</h3>
-<input type="password" id="stopPw" placeholder="Master Password (optional if Master is online)" style="width:260px;" />
+<hr style="border-color:#1B2B23;margin:16px 0;">
+<h3>Stop Student Agent</h3>
+<input type="password" id="stopPw" placeholder="Master Password (optional if Parent Master is online)" style="width:260px;" />
 <button class="warn" onclick="reqStop()">Request Stop / Exit</button>
 <p id="stopMsg"></p>
 <script>
-async function load(){const r=await fetch('/health');const d=await r.json();document.getElementById('info').innerHTML=
-'<b>Host:</b> '+d.hostname+' | <b>Keys Installed:</b> '+d.authorized_count+
-'<br><b>Room/Key:</b> '+(d.key_name||'None (Fail-Closed)')+
-'<br><b>Network Mode:</b> '+(d.network_mode||'auto').toUpperCase()+' | <b>Auto-Startup:</b> '+(d.startup_enabled?'Enabled':'Off')+
-'<br><b>Active Masters:</b> '+(d.active_masters?d.active_masters.length:0);}
-async function imp(){const f=document.getElementById('doc').files[0];if(!f)return;const txt=await f.text();
-const pw=document.getElementById('pw').value||'';
-const r=await fetch('/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doc:txt,password:pw})});const d=await r.json();
-document.getElementById('msg').textContent=d.ok?'Connected & Windows Startup Configured!':'Error: '+d.error;load();}
-async function reqStop(){document.getElementById('stopMsg').textContent='Waiting for Master permission...';
-const pw=document.getElementById('stopPw').value||'';
-const r=await fetch('/request-permission',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stop_agent',password:pw,reason:'Student requested agent exit'})});
-const d=await r.json();document.getElementById('stopMsg').textContent=d.approved?'Approved ('+(d.via||'master')+'): Stopping agent...':'Denied: '+(d.error||'Master permission required');}
+let privInit=false;
+async function load(){
+  const r=await fetch('/health');const d=await r.json();
+  document.getElementById('info').innerHTML=
+    '<b>Host:</b> '+d.hostname+' | <b>Keys Installed:</b> '+d.authorized_count+
+    '<br><b>Room/Key:</b> '+(d.key_name||'None')+' | <b>Network:</b> '+(d.network_mode||'auto').toUpperCase()+
+    '<br><b>Parent Masters Active:</b> '+(d.active_masters?d.active_masters.length:0);
+  if(!privInit){
+    document.getElementById('cContinuous').checked=(d.continuous_monitor!==false);
+    document.getElementById('cPaused').checked=!!d.monitoring_paused;
+    document.getElementById('cRemote').checked=(d.allow_remote_control!==false);
+    privInit=true;
+  }
+}
+async function savePrivacy(){
+  const r=await fetch('/privacy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+    continuous_monitor:document.getElementById('cContinuous').checked,
+    monitoring_paused:document.getElementById('cPaused').checked,
+    allow_remote_control:document.getElementById('cRemote').checked
+  })});
+  const d=await r.json();
+  document.getElementById('privMsg').textContent=d.ok?'Privacy settings applied immediately!':'Error: '+d.error;
+  load();
+}
+async function imp(){
+  const f=document.getElementById('doc').files[0];if(!f)return;const txt=await f.text();
+  const pw=document.getElementById('pw').value||'';
+  const r=await fetch('/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({doc:txt,password:pw})});
+  const d=await r.json();
+  document.getElementById('msg').textContent=d.ok?'Connected to Parent Master!':'Error: '+d.error;load();
+}
+async function reqStop(){
+  document.getElementById('stopMsg').textContent='Requesting permission...';
+  const pw=document.getElementById('stopPw').value||'';
+  const r=await fetch('/request-permission',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'stop_agent',password:pw,reason:'Both-mode user requested stop'})});
+  const d=await r.json();
+  document.getElementById('stopMsg').textContent=d.approved?'Stopped: '+(d.via||'master'):'Denied: '+(d.error||'Permission required');
+}
 load();setInterval(load,4000);
 </script></div></body></html>`
 
@@ -1167,7 +1351,7 @@ func importDocInteractive(rt *agentRuntime, b []byte, pw string, allowPrompt boo
 	return err
 }
 
-func forwardWorkerArgs(listen string, relay string, location string, readOnly bool, noStartup bool) []string {
+func forwardWorkerArgs(listen string, relay string, location string, role string, readOnly bool, noStartup bool) []string {
 	args := []string{"--worker", "--no-prompt"}
 	if listen != "" {
 		args = append(args, "--listen", listen)
@@ -1177,6 +1361,9 @@ func forwardWorkerArgs(listen string, relay string, location string, readOnly bo
 	}
 	if location != "" {
 		args = append(args, "--location", location)
+	}
+	if role != "" {
+		args = append(args, "--role", role)
 	}
 	if readOnly {
 		args = append(args, "--read-only")
@@ -1245,6 +1432,7 @@ func main() {
 	location := flag.String("location", "", "Classroom/location name")
 	listen := flag.String("listen", "", "LAN direct WebSocket listen address (default :12100)")
 	networkMode := flag.String("network-mode", "", "Network mode: auto (default) or lan_only")
+	installRole := flag.String("role", "", "Install role override when unconfigured (student or both)")
 	readOnly := flag.Bool("read-only", false, "View-only mode: disable remote input, app launch, and power control")
 	noPrompt := flag.Bool("no-prompt", false, "Do not open GUI file dialog when unconfigured")
 	background := flag.Bool("background", false, "Launch background resilient watchdog and exit immediately")
@@ -1357,6 +1545,18 @@ func main() {
 	if *readOnly {
 		rt.cfg.ReadOnly = true
 	}
+	if diskRole := readInstalledRoleFromDisk(); diskRole != "" {
+		rt.cfg.InstallRole = diskRole
+	} else if *installRole == "both" {
+		rt.cfg.InstallRole = "both"
+	} else if rt.cfg.InstallRole != "both" {
+		rt.cfg.InstallRole = "student"
+	}
+	if rt.cfg.InstallRole != "both" {
+		rt.cfg.MonitoringPaused = false
+		rt.cfg.ContinuousMonitor = true
+		rt.cfg.AllowRemoteControl = !rt.cfg.ReadOnly
+	}
 	_ = saveConfig(rt.cfg)
 	hasKeys := len(rt.authKeys) > 0
 	rt.mu.Unlock()
@@ -1390,7 +1590,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("cannot resolve executable: %v", err)
 		}
-		wArgs := append([]string{"--watchdog", "--no-prompt"}, forwardWorkerArgs(*listen, *relayURL, *location, *readOnly, *noStartup)[2:]...)
+		wArgs := append([]string{"--watchdog", "--no-prompt"}, forwardWorkerArgs(*listen, *relayURL, *location, *installRole, *readOnly, *noStartup)[2:]...)
 		if err := win32.LaunchHiddenDetached(exe, wArgs...); err != nil {
 			log.Fatalf("failed to launch background watchdog: %v", err)
 		}
@@ -1399,7 +1599,7 @@ func main() {
 	}
 
 	if *watchdog {
-		runWatchdog(suffix, forwardWorkerArgs(*listen, *relayURL, *location, *readOnly, *noStartup))
+		runWatchdog(suffix, forwardWorkerArgs(*listen, *relayURL, *location, *installRole, *readOnly, *noStartup))
 		return
 	}
 
@@ -1428,7 +1628,69 @@ func main() {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html")
-			_, _ = w.Write([]byte(agentStatusHTML))
+			if rt.effectiveRole() == "both" {
+				_, _ = w.Write([]byte(bothModeAgentHTML))
+			} else {
+				_, _ = w.Write([]byte(studentOnlyStatusHTML))
+			}
+		})
+		mux.HandleFunc("/privacy", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if rt.effectiveRole() != "both" {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"ok":    false,
+					"error": "locked: Student-Only installations cannot alter monitoring or control permissions",
+				})
+				return
+			}
+			if r.Method == "GET" {
+				rt.mu.RLock()
+				res := map[string]interface{}{
+					"ok":                   true,
+					"install_role":         rt.cfg.InstallRole,
+					"monitoring_paused":    rt.cfg.MonitoringPaused,
+					"continuous_monitor":   rt.cfg.ContinuousMonitor,
+					"allow_remote_control": rt.cfg.AllowRemoteControl,
+				}
+				rt.mu.RUnlock()
+				_ = json.NewEncoder(w).Encode(res)
+				return
+			}
+			if r.Method != "POST" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			var req struct {
+				MonitoringPaused   *bool `json:"monitoring_paused"`
+				ContinuousMonitor  *bool `json:"continuous_monitor"`
+				AllowRemoteControl *bool `json:"allow_remote_control"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+			rt.mu.Lock()
+			if req.MonitoringPaused != nil {
+				rt.cfg.MonitoringPaused = *req.MonitoringPaused
+			}
+			if req.ContinuousMonitor != nil {
+				rt.cfg.ContinuousMonitor = *req.ContinuousMonitor
+			}
+			if req.AllowRemoteControl != nil {
+				rt.cfg.AllowRemoteControl = *req.AllowRemoteControl
+			}
+			cfgCopy := rt.cfg
+			rt.mu.Unlock()
+			_ = saveConfig(cfgCopy)
+			rt.broadcastHeartbeatToSessions()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":                   true,
+				"monitoring_paused":    cfgCopy.MonitoringPaused,
+				"continuous_monitor":   cfgCopy.ContinuousMonitor,
+				"allow_remote_control": cfgCopy.AllowRemoteControl,
+			})
 		})
 		mux.HandleFunc("/demo", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html")

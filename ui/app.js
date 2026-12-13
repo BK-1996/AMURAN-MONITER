@@ -7,6 +7,7 @@ const state = {
   demoActive: false,
   activeKey: '',
   roomId: '',
+  installRole: 'master',
   locationFilter: 'ALL',
   permQueue: [],
   ws: null,
@@ -19,22 +20,6 @@ function toast(msg) {
   setTimeout(() => { el.style.display = 'none'; }, 3400);
 }
 
-function switchTab(t) {
-  document.querySelectorAll('.tab[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
-  ['monitor', 'keys', 'network', 'security'].forEach(name => {
-    document.getElementById('tab-' + name).classList.toggle('hidden', name !== t);
-  });
-  document.getElementById('monitorToolbar').classList.toggle('hidden', t !== 'monitor');
-  document.getElementById('monitorFilterBar').classList.toggle('hidden', t !== 'monitor');
-  if (t === 'keys') loadKeys();
-  if (t === 'network') loadDirectory();
-  if (t === 'security') loadAudit();
-}
-
-document.querySelectorAll('.tab[data-tab]').forEach(btn => {
-  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-});
-
 function openAbout() {
   document.getElementById('aboutModal').classList.add('open');
 }
@@ -44,46 +29,52 @@ async function refreshStatus() {
   const data = await res.json();
   state.activeKey = data.active_key || '';
   state.roomId = data.room_id || '';
+  state.installRole = data.install_role || 'master';
+
   const rb = document.getElementById('relayBadge');
   rb.textContent = data.relay_connected ? 'Relay: Connected' : 'Relay: Offline';
   rb.className = 'badge ' + (data.relay_connected ? 'ok' : 'warn');
   document.getElementById('keyBadge').textContent = data.active_key ? `Key: ${data.active_key}` : 'Key: None';
+
+  const bothBtn = document.getElementById('bothModeBtn');
+  if (bothBtn) {
+    bothBtn.classList.toggle('hidden', state.installRole !== 'both');
+  }
   if (data.tailscale_ip) {
     const tb = document.getElementById('tsBadge');
     tb.textContent = `Tailscale: ${data.tailscale_ip}`;
     tb.classList.remove('hidden');
   }
-  if (!document.getElementById('relayUrlInput').value) {
-    document.getElementById('relayUrlInput').value = data.relay_url || '';
-  }
-  if (!document.getElementById('docRelayUrl').value) {
-    document.getElementById('docRelayUrl').value = data.relay_url || '';
-  }
-  if (!document.getElementById('roomIdInput').value && data.room_id) {
-    document.getElementById('roomIdInput').value = data.room_id;
-  }
 }
 
-function copyRoomId() {
-  if (!state.roomId) return toast('Generate or activate a key first');
-  navigator.clipboard.writeText(state.roomId);
-  toast('Copied Room ID to clipboard for Co-Master!');
+async function openBothPrivacyModal() {
+  document.getElementById('bothPrivacyModal').classList.add('open');
+  const res = await fetch('/api/both-privacy');
+  const d = await res.json();
+  const box = document.getElementById('bothModalStatus');
+  if (!d.agent_online) {
+    box.textContent = d.error || 'Local Student Agent is not running on this PC.';
+    return;
+  }
+  box.innerHTML = `<b>Endpoint:</b> ${d.hostname} | <b>Parent Key:</b> ${d.key_name || 'None'} | <b>Connected Parent Masters:</b> ${(d.active_masters || []).length}`;
+  document.getElementById('bmContinuous').checked = (d.continuous_monitor !== false);
+  document.getElementById('bmPaused').checked = !!d.monitoring_paused;
+  document.getElementById('bmRemote').checked = (d.allow_remote_control !== false);
 }
 
-async function loadAudit() {
-  const res = await fetch('/api/security/audit');
-  const data = await res.json();
-  const tb = document.getElementById('auditTable');
-  tb.innerHTML = '';
-  for (const c of (data.controls || [])) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td><b>${c.control}</b></td>
-      <td style="color:var(--muted);">${c.detail}</td>
-      <td><span class="badge ok">${c.status.toUpperCase()}</span></td>
-    `;
-    tb.appendChild(tr);
-  }
+async function saveBothModalPrivacy() {
+  const res = await fetch('/api/both-privacy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      continuous_monitor: document.getElementById('bmContinuous').checked,
+      monitoring_paused: document.getElementById('bmPaused').checked,
+      allow_remote_control: document.getElementById('bmRemote').checked,
+    }),
+  });
+  const d = await res.json();
+  toast(d.ok ? 'Updated Parent Master privacy preferences' : ('Error: ' + d.error));
+  if (d.ok) document.getElementById('bothPrivacyModal').classList.remove('open');
 }
 
 function connectWS() {
@@ -95,9 +86,12 @@ function connectWS() {
     if (env.type === 'agent_update') {
       const a = env.payload;
       state.agents[a.id] = a;
+      if (a.monitoring_paused) delete state.frames[a.id];
       renderGrid();
     } else if (env.type === 'frame') {
       const f = env.payload;
+      const ag = state.agents[f.agent_id];
+      if (ag && ag.monitoring_paused) return;
       state.frames[f.agent_id] = `data:image/jpeg;base64,${f.data_b64}`;
       const img = document.getElementById(`img-${f.agent_id}`);
       const wait = document.getElementById(`wait-${f.agent_id}`);
@@ -201,7 +195,6 @@ function renderGrid() {
   const allList = Object.values(state.agents);
   const q = (document.getElementById('searchInput').value || '').toLowerCase().trim();
 
-  // Location pills
   const locs = new Set(['ALL']);
   for (const a of allList) locs.add(a.location || 'Classroom');
   const pillBox = document.getElementById('locationPills');
@@ -226,7 +219,6 @@ function renderGrid() {
   document.getElementById('emptyMonitor').classList.toggle('hidden', allList.length > 0);
   const grid = document.getElementById('computerGrid');
 
-  // Remove cards no longer visible
   const visibleIds = new Set(list.map(a => a.id));
   Array.from(grid.children).forEach(ch => {
     if (!visibleIds.has(ch.dataset.id)) ch.remove();
@@ -236,10 +228,11 @@ function renderGrid() {
     let card = grid.querySelector(`.card[data-id="${CSS.escape(a.id)}"]`);
     const mastersCount = (a.active_masters || []).length;
     const masterTag = mastersCount > 1 ? ` · ${mastersCount} Masters` : '';
-    const src = state.frames[a.id] || '';
-
+    const viewOnlyTag = (a.allow_remote_control === false || a.read_only) ? ' · View-Only' : '';
+    const src = a.monitoring_paused ? '' : (state.frames[a.id] || '');
+    const waitMsg = a.monitoring_paused ? 'Privacy Paused (Both Mode)' : 'Awaiting encrypted stream...';
     const netTag = (a.network_mode === 'lan_only') ? 'LAN ONLY' : 'ANY NET';
-    const startTag = a.startup_enabled ? ' · STARTUP' : '';
+    const roleTag = (a.install_role === 'both') ? ' · BOTH' : '';
 
     if (!card) {
       card = document.createElement('div');
@@ -255,23 +248,23 @@ function renderGrid() {
         state.selected.clear();
         state.selected.add(a.id);
         card.classList.add('selected');
-        openRemote('control');
+        openRemote(a.allow_remote_control === false ? 'view' : 'control');
       };
       card.innerHTML = `
         <div class="card-screen">
           <img id="img-${a.id}" class="${src ? '' : 'hidden'}" src="${src}" />
-          <span id="wait-${a.id}" class="${src ? 'hidden' : ''}" style="color:#4B6356;font-size:12px;">Awaiting encrypted stream...</span>
-          <span class="loc-pill" id="loc-${a.id}">${a.location || 'Classroom'}</span>
-          <span class="e2ee-pill" id="e2ee-${a.id}">AES-256-GCM${masterTag}</span>
+          <span id="wait-${a.id}" class="${src ? 'hidden' : ''}" style="color:${a.monitoring_paused ? '#FBBF24' : '#4B6356'};font-size:12px;">${waitMsg}</span>
+          <span class="loc-pill" id="loc-${a.id}">${a.location || 'Classroom'}${roleTag}</span>
+          <span class="e2ee-pill" id="e2ee-${a.id}">AES-256-GCM${masterTag}${viewOnlyTag}</span>
         </div>
         <div class="card-meta">
           <div>
             <div class="card-title"><span id="dot-${a.id}" class="status-dot ${a.online ? 'on' : 'off'}"></span><span id="host-${a.id}">${a.hostname || a.id}</span></div>
-            <div class="card-sub" id="sub-${a.id}">${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}${startTag}</div>
+            <div class="card-sub" id="sub-${a.id}">${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}</div>
           </div>
           <div style="display:flex;gap:4px;align-items:center;">
-            <span class="badge" id="mode-${a.id}" title="Active link / Network mode">${(a.connection_mode || 'lan').toUpperCase()} · ${netTag}</span>
-            <button class="btn primary" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); quickControl('${a.id}')">Control</button>
+            <span class="badge" id="mode-${a.id}">${(a.connection_mode || 'lan').toUpperCase()} · ${netTag}</span>
+            <button class="btn primary" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); quickControl('${a.id}')">${a.allow_remote_control === false ? 'View' : 'Control'}</button>
           </div>
         </div>
       `;
@@ -281,19 +274,26 @@ function renderGrid() {
       const dot = document.getElementById(`dot-${a.id}`);
       if (dot) dot.className = 'status-dot ' + (a.online ? 'on' : 'off');
       const e2 = document.getElementById(`e2ee-${a.id}`);
-      if (e2) e2.textContent = `AES-256-GCM${masterTag}`;
+      if (e2) e2.textContent = `AES-256-GCM${masterTag}${viewOnlyTag}`;
       const loc = document.getElementById(`loc-${a.id}`);
-      if (loc) loc.textContent = a.location || 'Classroom';
+      if (loc) loc.textContent = `${a.location || 'Classroom'}${roleTag}`;
       const sub = document.getElementById(`sub-${a.id}`);
-      if (sub) sub.textContent = `${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}${startTag}`;
+      if (sub) sub.textContent = `${a.username || 'user'} · ${a.local_ip}${a.tailscale_ip ? ' · TS:' + a.tailscale_ip : ''}`;
       const mb = document.getElementById(`mode-${a.id}`);
       if (mb) mb.textContent = `${(a.connection_mode || 'lan').toUpperCase()} · ${netTag}`;
       const img = document.getElementById(`img-${a.id}`);
       const wait = document.getElementById(`wait-${a.id}`);
-      if (img && src) {
-        img.src = src;
-        img.classList.remove('hidden');
-        if (wait) wait.classList.add('hidden');
+      if (img && wait) {
+        if (src) {
+          img.src = src;
+          img.classList.remove('hidden');
+          wait.classList.add('hidden');
+        } else {
+          img.classList.add('hidden');
+          wait.textContent = waitMsg;
+          wait.style.color = a.monitoring_paused ? '#FBBF24' : '#4B6356';
+          wait.classList.remove('hidden');
+        }
       }
     }
   }
@@ -303,7 +303,8 @@ function quickControl(id) {
   state.selected.clear();
   state.selected.add(id);
   renderGrid();
-  openRemote('control');
+  const a = state.agents[id];
+  openRemote((a && a.allow_remote_control === false) ? 'view' : 'control');
 }
 
 function selectAll() {
@@ -508,169 +509,6 @@ rImg.addEventListener('keyup', e => {
   if (e.key && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) return;
   sendInput({ kind: 'key_up', key_code: e.keyCode });
 });
-
-// Key Manager
-async function loadKeys() {
-  const res = await fetch('/api/keys');
-  const data = await res.json();
-  const tb = document.getElementById('keysTable');
-  tb.innerHTML = '';
-  for (const k of (data.keys || [])) {
-    const tr = document.createElement('tr');
-    const isAct = k.type === 'private' && k.name === data.active_key;
-    tr.innerHTML = `
-      <td><b>${k.name}</b> ${isAct ? '<span class="badge ok">Active</span>' : ''}</td>
-      <td>${k.type}</td>
-      <td>${k.bits}</td>
-      <td style="font-family:monospace;font-size:11px;">${k.fingerprint.slice(0, 28)}...</td>
-      <td>
-        ${k.type === 'private' ? `<button class="btn" onclick="setActiveKey('${k.name}')">Set Active</button>` : ''}
-        <a class="btn" href="/api/keys/export?name=${encodeURIComponent(k.name)}&type=${k.type}">Export PEM</a>
-        <button class="btn danger" onclick="deleteKey('${k.name}','${k.type}')">Delete</button>
-      </td>
-    `;
-    tb.appendChild(tr);
-  }
-}
-
-async function generateKey() {
-  const name = document.getElementById('newKeyName').value.trim();
-  if (!name) return toast('Enter a key name');
-  toast('Generating 4096-bit RSA key pair...');
-  const res = await fetch('/api/keys/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-  const data = await res.json();
-  if (data.error) return toast(data.error);
-  toast(`Generated 4096-bit RSA key "${name}"`);
-  loadKeys(); refreshStatus();
-}
-
-async function importSystemKeys() {
-  const res = await fetch('/api/keys/import-system', { method: 'POST', body: '{}' });
-  const data = await res.json();
-  if (data.error) return toast(data.error);
-  toast(`Imported ${(data.imported || []).length} key(s) from C:\\ProgramData\\Veyon\\keys`);
-  loadKeys(); refreshStatus();
-}
-
-function loadPemFile(ev) {
-  const f = ev.target.files[0];
-  if (!f) return;
-  if (!document.getElementById('importKeyName').value) {
-    document.getElementById('importKeyName').value = f.name.replace(/_(private|public)_key\.pem$/i, '').replace(/\.pem$/i, '');
-  }
-  const r = new FileReader();
-  r.onload = () => { document.getElementById('importPemText').value = r.result; };
-  r.readAsText(f);
-}
-
-function loadCoMasterPem(ev) {
-  const f = ev.target.files[0];
-  if (!f) return;
-  if (!document.getElementById('docCoMasterName').value) {
-    document.getElementById('docCoMasterName').value = f.name.replace(/_(private|public)_key\.pem$/i, '').replace(/\.pem$/i, '');
-  }
-  const r = new FileReader();
-  r.onload = () => { document.getElementById('docCoMasterPem').value = r.result; };
-  r.readAsText(f);
-}
-
-async function importPem() {
-  const name = document.getElementById('importKeyName').value.trim();
-  const pem_data = document.getElementById('importPemText').value.trim();
-  if (!name || !pem_data) return toast('Provide key name and PEM data');
-  const res = await fetch('/api/keys/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, pem_data }) });
-  const data = await res.json();
-  if (data.error) return toast(data.error);
-  toast(`Imported ${data.type} key "${data.name}" (${data.bits}-bit)`);
-  loadKeys(); refreshStatus();
-}
-
-async function setActiveKey(name) {
-  await fetch('/api/keys/active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-  loadKeys(); refreshStatus();
-}
-async function deleteKey(name, type) {
-  await fetch(`/api/keys?name=${encodeURIComponent(name)}&type=${type}`, { method: 'DELETE' });
-  loadKeys();
-}
-
-async function createOnboardingDoc() {
-  const key_name = document.getElementById('docKeyName').value.trim();
-  const relay_url = document.getElementById('docRelayUrl').value.trim();
-  const location = document.getElementById('docLocation').value.trim();
-  const import_password = document.getElementById('docImportPassword').value;
-  const network_mode = document.getElementById('docNetworkMode').value || 'auto';
-  const comaster_name = document.getElementById('docCoMasterName').value.trim();
-  const comaster_pem = document.getElementById('docCoMasterPem').value.trim();
-  const res = await fetch('/api/onboarding/create', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key_name, relay_url, location, import_password, network_mode, comaster_name, comaster_pem }),
-  });
-  const doc = await res.json();
-  if (doc.error) return toast(doc.error);
-  const pretty = JSON.stringify(doc, null, 2);
-  document.getElementById('docPreview').value = pretty;
-  const blob = new Blob([pretty], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `${doc.key_name}.veyonauth`;
-  a.click();
-  toast(`Created ${doc.key_name}.veyonauth (${doc.password_protected ? 'Password Protected, ' : ''}${doc.network_mode === 'lan_only' ? 'LAN Only' : 'Any Network'})`);
-}
-
-async function saveRelay() {
-  const relay_url = document.getElementById('relayUrlInput').value.trim();
-  const room_id = document.getElementById('roomIdInput').value.trim();
-  await fetch('/api/config/relay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ relay_url, room_id }) });
-  toast('Updated Relay & Room configuration');
-  refreshStatus();
-}
-
-async function loadDirectory() {
-  const res = await fetch('/api/computers');
-  const data = await res.json();
-  const tb = document.getElementById('dirTable');
-  tb.innerHTML = '';
-  for (const c of (data.directory || [])) {
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td><b>${c.name || c.id}</b></td>
-      <td>${c.host}</td>
-      <td>${c.port}</td>
-      <td>${c.mac || '-'}</td>
-      <td><button class="btn danger" onclick="deleteComputer('${c.id}')">Remove</button></td>
-    `;
-    tb.appendChild(tr);
-  }
-}
-
-async function addComputer() {
-  const name = document.getElementById('compName').value.trim();
-  const host = document.getElementById('compHost').value.trim();
-  const port = parseInt(document.getElementById('compPort').value, 10) || 12100;
-  const mac = document.getElementById('compMac').value.trim();
-  if (!host) return toast('Host/IP required');
-  await fetch('/api/computers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, host, port, mac }) });
-  toast(`Connecting to ${host}:${port}...`);
-  loadDirectory();
-}
-
-async function deleteComputer(id) {
-  await fetch(`/api/computers?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-  delete state.agents[id];
-  renderGrid();
-  loadDirectory();
-}
-
-async function scanLAN() {
-  toast('Scanning LAN (UDP :12101)...');
-  const res = await fetch('/api/computers/scan', { method: 'POST' });
-  const data = await res.json();
-  const n = (data.discovered || []).length;
-  toast(n > 0 ? `Discovered ${n} LAN PC(s)!` : 'No LAN Student Agents responded on UDP :12101');
-  loadDirectory();
-}
 
 refreshStatus();
 loadPendingPermissions();

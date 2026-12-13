@@ -26,7 +26,7 @@ jobs:
         run: |
           $p = "core\cmd\amuran-setup\payload"
           New-Item -ItemType Directory -Force -Path "$p\bin", "$p\ui\assets", "$p\config", "$p\docs" | Out-Null
-          Copy-Item "ui\index.html", "ui\app.js" "$p\ui\" -Force
+          Copy-Item "ui\index.html", "ui\app.js", "ui\configurator.html", "ui\configurator.js" "$p\ui\" -Force
           Copy-Item "ui\assets\*" "$p\ui\assets\" -Force
           Copy-Item "docs\*" "$p\docs\" -Force
           Copy-Item "config\*" "$p\config\" -Force
@@ -37,9 +37,10 @@ jobs:
           go build -ldflags="-s -w" -o "..\$p\bin\amuran-agent.exe" .\cmd\amuran-agent
           go build -ldflags="-s -w" -o "..\$p\bin\amuran-master.exe" .\cmd\amuran-master
           go build -ldflags="-s -w" -o "..\$p\bin\amuran-cli.exe" .\cmd\amuran-cli
-          go build -ldflags="-s -w" -o "..\$p\AMURAN-Monitor.exe" .\cmd\amuran-launcher
+          go build -ldflags="-s -w -H windowsgui" -o "..\$p\AMURAN-Monitor.exe" .\cmd\amuran-launcher
+          go build -ldflags="-s -w -H windowsgui" -o "..\$p\AMURAN-Configurator.exe" .\cmd\amuran-configurator
           go build -ldflags="-s -w" -o "..\$p\amuran-uninstall.exe" .\cmd\amuran-uninstall
-          go build -ldflags="-s -w" -o "..\AMURAN-Monitor-Setup.exe" .\cmd\amuran-setup
+          go build -ldflags="-s -w -H windowsgui" -o "..\AMURAN-Monitor-Setup.exe" .\cmd\amuran-setup
           Copy-Item "..\$p\bin\amuran-agent.exe" "..\amuran-agent.exe" -Force
 
       - name: Upload Build Artifacts

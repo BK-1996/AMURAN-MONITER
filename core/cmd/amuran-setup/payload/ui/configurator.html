@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AMURAN Configurator — System &amp; Key Setup</title>
+  <link rel="icon" href="/assets/amuran.ico" />
+  <style>
+    :root {
+      --bg: #050807;
+      --panel: #0B110E;
+      --panel-2: #101915;
+      --border: #1B2B23;
+      --border-hi: #264234;
+      --text: #ECFDF5;
+      --muted: #7F9F8E;
+      --accent: #10B981;
+      --accent-hi: #22C55E;
+      --accent-dim: rgba(16, 185, 129, 0.14);
+      --danger: #EF4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand img { width: 32px; height: 32px; border-radius: 7px; }
+    .brand-title { font-weight: 700; font-size: 15px; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+    .badge {
+      font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 600;
+      background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.12); color: #34D399; border-color: rgba(16, 185, 129, 0.35); }
+    .badge.warn { background: rgba(245, 158, 11, 0.12); color: #FBBF24; border-color: rgba(245, 158, 11, 0.3); }
+    .layout { flex: 1; display: flex; overflow: hidden; }
+    aside {
+      width: 245px; background: var(--panel); border-right: 1px solid var(--border);
+      padding: 14px 10px; display: flex; flex-direction: column; gap: 6px; overflow: auto;
+    }
+    .nav-btn {
+      width: 100%; text-align: left; background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 9px 12px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 12.5px;
+      display: flex; align-items: center; gap: 9px;
+    }
+    .nav-btn:hover { background: var(--panel-2); color: var(--text); border-color: var(--border); }
+    .nav-btn.active { background: var(--accent); color: #04120C; border-color: var(--accent); }
+    svg.ic { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    main { flex: 1; overflow: auto; padding: 20px 24px; }
+    .panel-box {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      padding: 18px; margin-bottom: 16px;
+    }
+    .panel-box h3 { margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: #D1FAE5; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 210px; }
+    label.chk { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 8px 0; cursor: pointer; }
+    input, textarea, select {
+      background: #060A08; border: 1px solid var(--border); color: var(--text);
+      padding: 7px 10px; border-radius: 6px; font-size: 12.5px; outline: none;
+    }
+    input[type="text"], input[type="password"], input:not([type]) { min-width: 210px; }
+    input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+    textarea { width: 100%; font-family: "JetBrains Mono", Consolas, monospace; font-size: 12px; }
+    .btn {
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+      padding: 7px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+    }
+    .btn:hover { border-color: var(--border-hi); background: #14221B; }
+    .btn.primary { background: var(--accent); color: #04120C; border-color: var(--accent); }
+    .btn.primary:hover { background: var(--accent-hi); }
+    .btn.danger { background: rgba(239, 68, 68, 0.15); border-color: rgba(239, 68, 68, 0.35); color: #FCA5A5; }
+    .table-wrap { width: 100%; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; bottom: 38px; right: 20px; background: var(--panel-2);
+      border: 1px solid var(--accent); padding: 10px 16px; border-radius: 8px;
+      font-size: 12px; font-weight: 600; z-index: 100; display: none; color: #D1FAE5;
+    }
+    footer {
+      padding: 6px 20px; background: var(--panel); border-top: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted);
+    }
+    .bk-watermark {
+      font-weight: 700; color: #34D399; letter-spacing: 0.8px;
+      padding: 2px 8px; border-radius: 4px; background: var(--accent-dim); border: 1px solid rgba(16,185,129,0.25);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="/assets/amuran-logo.png" alt="AMURAN Configurator" />
+      <div>
+        <div class="brand-title">AMURAN Configurator</div>
+        <div class="brand-sub">Supporting Configuration Suite · Keys, Defaults, Network &amp; Onboarding</div>
+      </div>
+      <span id="cfgRoleBadge" class="badge ok">Role: Master</span>
+      <span id="cfgKeyBadge" class="badge">Active Key: None</span>
+      <span id="cfgRelayBadge" class="badge warn">Relay: Offline</span>
+    </div>
+    <div class="row" style="margin:0;">
+      <a class="btn primary" href="/">Open Monitoring Console</a>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside>
+      <button class="nav-btn active" data-sec="general">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        General &amp; Defaults
+      </button>
+      <button class="nav-btn" data-sec="keys">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        Authentication Keys
+      </button>
+      <button class="nav-btn" data-sec="onboarding">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+        Student Onboarding
+      </button>
+      <button class="nav-btn" data-sec="network">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        Network &amp; Computers
+      </button>
+      <button class="nav-btn" data-sec="security">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        Security &amp; Audit
+      </button>
+      <button id="bothNavBtn" class="nav-btn hidden" data-sec="both">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        Both Mode (Parent Master)
+      </button>
+    </aside>
+
+    <main>
+      <section id="sec-general">
+        <div class="panel-box">
+          <h3>General &amp; Default Student Settings</h3>
+          <p style="color:var(--muted);font-size:12px;margin-top:0;">
+            Configure default values used across AMURAN Master, Onboarding exports, and endpoint connections. These settings stay cleanly separated from the main Monitoring Console.
+          </p>
+          <div class="row">
+            <label class="field">Master Station ID
+              <input id="defMasterId" placeholder="master-..." />
+            </label>
+            <label class="field">Default Agent LAN Port
+              <input id="defAgentPort" type="number" value="12100" />
+            </label>
+            <label class="field">Default Classroom / Location
+              <input id="defLocation" value="Lab-01" />
+            </label>
+            <label class="field">Default Student Network Mode
+              <select id="defNetMode">
+                <option value="auto">Any Network (WAN Cross-ISP + LAN + Tailscale)</option>
+                <option value="lan_only">LAN Only</option>
+              </select>
+            </label>
+          </div>
+          <button class="btn primary" onclick="saveDefaults()">Save Default Settings</button>
+        </div>
+      </section>
+
+      <section id="sec-keys" class="hidden">
+        <div class="panel-box">
+          <h3>1. Generate New 4096-bit RSA Key Pair (Veyon PEM Compatible)</h3>
+          <div class="row">
+            <input id="newKeyName" placeholder="Key name (e.g. classroom1)" />
+            <button class="btn primary" onclick="generateKey()">Generate 4096-bit RSA Pair</button>
+            <button class="btn" onclick="importSystemKeys()">Import Real Veyon Keys (C:\ProgramData\Veyon\keys)</button>
+            <button class="btn" onclick="copyRoomId()">Copy Shared Room ID</button>
+          </div>
+        </div>
+        <div class="panel-box">
+          <h3>2. Import Real Veyon .PEM Key File</h3>
+          <div class="row">
+            <input id="importKeyName" placeholder="Key name" />
+            <input type="file" accept=".pem" onchange="loadPemFile(event)" />
+            <button class="btn primary" onclick="importPem()">Import PEM</button>
+          </div>
+          <textarea id="importPemText" rows="4" placeholder="Paste -----BEGIN PRIVATE KEY----- or -----BEGIN PUBLIC KEY----- PEM here..."></textarea>
+        </div>
+        <div class="panel-box">
+          <h3>3. Installed Authentication Keys</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Type</th><th>Bits</th><th>SHA-256 Fingerprint</th><th>Actions</th></tr></thead>
+            <tbody id="keysTable"></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section id="sec-onboarding" class="hidden">
+        <div class="panel-box">
+          <h3>Create Student Onboarding Document (.veyonauth)</h3>
+          <p style="color:var(--muted);font-size:12px;margin-top:0;">
+            Bundle your Primary Master public key, default network policy, Import Password, and an optional Co-Master key into one file for Student PCs.
+          </p>
+          <div class="row">
+            <input id="docKeyName" placeholder="Primary Key (default: active)" />
+            <input id="docRelayUrl" placeholder="Relay URL (e.g. ws://127.0.0.1:8443)" style="min-width:250px;" />
+            <input id="docLocation" placeholder="Classroom / Location" value="Lab-01" />
+          </div>
+          <div class="row">
+            <input id="docImportPassword" type="password" placeholder="Import &amp; Uninstall Password (recommended)" style="min-width:270px;" />
+            <select id="docNetworkMode">
+              <option value="auto">Default: Any Network (WAN + LAN + Tailscale)</option>
+              <option value="lan_only">LAN Only</option>
+            </select>
+          </div>
+          <div class="row">
+            <input id="docCoMasterName" placeholder="Optional Co-Master Key Name" />
+            <input type="file" accept=".pem" onchange="loadCoMasterPem(event)" title="Optional Co-Master Public PEM" />
+            <button class="btn primary" onclick="createOnboardingDoc()">Create &amp; Download .veyonauth</button>
+          </div>
+          <textarea id="docCoMasterPem" rows="3" placeholder="(Optional) Paste Co-Master Public Key PEM here if allowing a second Master..."></textarea>
+          <textarea id="docPreview" rows="6" readonly placeholder="Generated .veyonauth document JSON will appear here..." style="margin-top:8px;"></textarea>
+        </div>
+      </section>
+
+      <section id="sec-network" class="hidden">
+        <div class="panel-box">
+          <h3>WAN Cross-ISP Relay Configuration</h3>
+          <div class="row">
+            <input id="relayUrlInput" placeholder="ws://127.0.0.1:8443" style="min-width:280px;" />
+            <input id="roomIdInput" placeholder="Shared Room ID (for Co-Master)" style="min-width:260px;" />
+            <button class="btn primary" onclick="saveRelay()">Save &amp; Connect</button>
+            <button class="btn" onclick="copyRoomId()">Copy Room ID</button>
+          </div>
+        </div>
+        <div class="panel-box">
+          <h3>LAN / Tailscale Locations &amp; Computer Directory</h3>
+          <div class="row">
+            <input id="compName" placeholder="PC Name (e.g. Lab-PC-01)" />
+            <input id="compHost" placeholder="LAN IP or Tailscale 100.x.y.z" />
+            <input id="compPort" type="number" value="12100" style="width:85px;" />
+            <input id="compMac" placeholder="MAC (for WOL)" />
+            <button class="btn primary" onclick="addComputer()">Add &amp; Connect</button>
+            <button class="btn" onclick="scanLAN()">Scan LAN (UDP :12101)</button>
+          </div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Name</th><th>Host</th><th>Port</th><th>MAC</th><th>Action</th></tr></thead>
+            <tbody id="dirTable"></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section id="sec-security" class="hidden">
+        <div class="panel-box">
+          <h3>AMURAN Monitor — Live Security Posture</h3>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Security Layer</th><th>Mechanism Enforced</th><th>Status</th></tr></thead>
+            <tbody id="auditTable"></tbody>
+          </table></div>
+        </div>
+      </section>
+
+      <section id="sec-both" class="hidden">
+        <div class="panel-box">
+          <h3>Both Mode — Parent Master Link &amp; Privacy Controls</h3>
+          <p style="color:var(--muted);font-size:12px;margin-top:0;">
+            Available strictly because this PC was installed in <b>Both (Master + Student)</b> mode. Control whether an upper-level Parent Master may continuously monitor or control this Master workstation.
+          </p>
+          <div id="bothStatusBox" style="padding:10px 12px;background:#101915;border:1px solid var(--border);border-radius:6px;margin-bottom:12px;font-size:12.5px;">Checking local endpoint...</div>
+          <label class="chk"><input type="checkbox" id="bothContinuous" /> Allow Continuous Screen Monitoring by Parent Master</label>
+          <label class="chk"><input type="checkbox" id="bothPaused" /> Pause Screen Sharing to Parent Master</label>
+          <label class="chk"><input type="checkbox" id="bothRemote" /> Allow Parent Master Remote Control (Mouse, Keyboard, Apps)</label>
+          <button class="btn primary" onclick="saveBothPrivacy()">Apply Parent Master Privacy Settings</button>
+          <hr style="border-color:var(--border);margin:18px 0;">
+          <h3>Enroll This Master Under a Parent Master (.veyonauth)</h3>
+          <div class="row">
+            <input id="bothDocFile" type="file" accept=".veyonauth,.json" />
+            <input id="bothDocPw" type="password" placeholder="Parent Import Password" />
+            <button class="btn primary" onclick="importParentOnboarding()">Import Parent Key</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <span>AMURAN Configurator v2.0 · Reference Architecture: <a href="https://github.com/veyon/veyon" target="_blank" style="color:var(--accent);text-decoration:none;">Veyon (GPLv2)</a></span>
+    <span class="bk-watermark">DEVELOPED BY BK</span>
+  </footer>
+
+  <div id="toast" class="toast"></div>
+  <script src="/configurator.js"></script>
+</body>
+</html>

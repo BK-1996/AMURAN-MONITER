@@ -167,7 +167,7 @@ func main() {
 
 	// 2. Stop running AMURAN processes (skip global taskkill during sandboxed custom-port tests)
 	if *agentURL == "http://127.0.0.1:12100" {
-		for _, proc := range []string{"amuran-master.exe", "amuran-agent.exe", "amuran-relay.exe", "AMURAN-Monitor.exe"} {
+		for _, proc := range []string{"amuran-master.exe", "amuran-agent.exe", "amuran-relay.exe", "AMURAN-Monitor.exe", "AMURAN-Configurator.exe"} {
 			_ = win32.HiddenCmd("taskkill", "/F", "/IM", proc).Run()
 		}
 	} else {
@@ -181,6 +181,8 @@ func main() {
 	if home != "" {
 		desktop := filepath.Join(home, "Desktop")
 		_ = os.Remove(filepath.Join(desktop, "AMURAN Monitor.lnk"))
+		_ = os.Remove(filepath.Join(desktop, "AMURAN Configurator.lnk"))
+		_ = os.Remove(filepath.Join(desktop, "AMURAN Student.lnk"))
 		_ = os.Remove(filepath.Join(desktop, "AMURAN-Monitor-Guide.txt"))
 	}
 	appData := os.Getenv("APPDATA")

@@ -72,10 +72,14 @@ type AgentInfo struct {
 	ScreenHeight    int                `json:"screen_height"`
 	Locked          bool               `json:"locked"`
 	DemoActive      bool               `json:"demo_active"`
-	E2EEActive      bool               `json:"e2ee_active"`
-	ReadOnly        bool               `json:"read_only,omitempty"`
-	StartupEnabled  bool               `json:"startup_enabled,omitempty"`
-	AuthorizedCount int                `json:"authorized_count"`
+	E2EEActive         bool               `json:"e2ee_active"`
+	ReadOnly           bool               `json:"read_only,omitempty"`
+	StartupEnabled     bool               `json:"startup_enabled,omitempty"`
+	InstallRole        string             `json:"install_role,omitempty"`
+	MonitoringPaused   bool               `json:"monitoring_paused,omitempty"`
+	ContinuousMonitor  bool               `json:"continuous_monitor,omitempty"`
+	AllowRemoteControl bool               `json:"allow_remote_control,omitempty"`
+	AuthorizedCount    int                `json:"authorized_count"`
 	ActiveMasters   []ActiveMasterInfo `json:"active_masters,omitempty"`
 	Online          bool               `json:"online"`
 	LastSeen        string             `json:"last_seen"`

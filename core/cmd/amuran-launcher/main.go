@@ -75,6 +75,23 @@ func startHidden(exe string, args ...string) error {
 	return cmd.Start()
 }
 
+func readInstallRole(baseDir string) string {
+	rolePath := filepath.Join(baseDir, "config", "install-role.json")
+	if b, err := os.ReadFile(rolePath); err == nil {
+		var doc struct {
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(b, &doc) == nil && (doc.Role == "student" || doc.Role == "master" || doc.Role == "both") {
+			return doc.Role
+		}
+	}
+	return "master"
+}
+
+func openBrowser(urlStr string) {
+	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", urlStr).Start()
+}
+
 func main() {
 	self, err := os.Executable()
 	if err != nil {
@@ -83,13 +100,35 @@ func main() {
 	baseDir := filepath.Dir(self)
 	binDir := filepath.Join(baseDir, "bin")
 	uiDir := filepath.Join(baseDir, "ui")
+	role := readInstallRole(baseDir)
 
-	fmt.Println("AMURAN Monitor v2.0 (Developer: BK)")
+	// Student-Only installations launch ONLY the background Agent and Key Import page (no Master/Configurator UI)
+	if role == "student" {
+		if !portOpen("127.0.0.1:12100") {
+			agentExe := filepath.Join(binDir, "amuran-agent.exe")
+			if err := startHidden(agentExe, "--background", "--no-prompt", "--role", "student"); err != nil {
+				os.Exit(1)
+			}
+			for i := 0; i < 25; i++ {
+				if portOpen("127.0.0.1:12100") {
+					break
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+		}
+		openBrowser("http://127.0.0.1:12100/")
+		return
+	}
+
+	if role == "both" && !portOpen("127.0.0.1:12100") {
+		agentExe := filepath.Join(binDir, "amuran-agent.exe")
+		_ = startHidden(agentExe, "--background", "--no-prompt", "--role", "both")
+	}
 
 	// Single-instance check for Master UI
 	masterPort, masterRunning := findFreePort(8080, isAmuranMasterRunning)
 	if masterRunning {
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", fmt.Sprintf("http://127.0.0.1:%d", masterPort)).Start()
+		openBrowser(fmt.Sprintf("http://127.0.0.1:%d", masterPort))
 		return
 	}
 
@@ -97,15 +136,11 @@ func main() {
 	relayPort, relayRunning := findFreePort(8443, isAmuranRelayRunning)
 	if !relayRunning {
 		relayExe := filepath.Join(binDir, "amuran-relay.exe")
-		if err := startHidden(relayExe, "-listen", fmt.Sprintf(":%d", relayPort)); err != nil {
-			fmt.Printf("Warning: could not start relay: %v\n", err)
-		}
+		_ = startHidden(relayExe, "-listen", fmt.Sprintf(":%d", relayPort))
 	}
 
 	masterExe := filepath.Join(binDir, "amuran-master.exe")
 	if err := startHidden(masterExe, "-listen", fmt.Sprintf(":%d", masterPort), "-ui-dir", uiDir); err != nil {
-		fmt.Printf("Error starting AMURAN Master: %v\n", err)
-		time.Sleep(3 * time.Second)
 		os.Exit(1)
 	}
 
@@ -116,5 +151,5 @@ func main() {
 		time.Sleep(150 * time.Millisecond)
 	}
 
-	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", fmt.Sprintf("http://127.0.0.1:%d", masterPort)).Start()
+	openBrowser(fmt.Sprintf("http://127.0.0.1:%d", masterPort))
 }
