@@ -284,8 +284,8 @@ namespace AmuranDesktop
                 Background = bg,
                 BorderBrush = bd,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(999),
-                Padding = new Thickness(9, 3, 9, 3),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -293,13 +293,48 @@ namespace AmuranDesktop
             if (!string.IsNullOrEmpty(iconData))
             {
                 var ic = (FrameworkElement)Icons.Path(iconData, fg, 12);
-                ic.Margin = new Thickness(0, 0, 5, 0);
+                ic.Margin = new Thickness(0, 0, 6, 0);
                 sp.Children.Add(ic);
             }
             labelOut = new TextBlock { Text = text, Foreground = fg, FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
             sp.Children.Add(labelOut);
             wrap.Child = sp;
             return wrap;
+        }
+
+        public static void UpdateBadge(Border wrap, string text, string state)
+        {
+            if (wrap == null) return;
+            SolidColorBrush bg = Theme.Panel2;
+            SolidColorBrush bd = Theme.Border;
+            SolidColorBrush fg = Theme.Muted;
+            if (state == "ok")
+            {
+                bg = Theme.BrushFrom("#0E261C");
+                bd = Theme.BrushFrom("#1F5C41");
+                fg = Theme.BrushFrom("#34D399");
+            }
+            else if (state == "warn")
+            {
+                bg = Theme.WarnBg;
+                bd = Theme.WarnBorder;
+                fg = Theme.WarnText;
+            }
+            wrap.Background = bg;
+            wrap.BorderBrush = bd;
+            var sp = wrap.Child as StackPanel;
+            if (sp == null) return;
+            foreach (var ch in sp.Children)
+            {
+                var p = ch as System.Windows.Shapes.Path;
+                if (p != null) p.Stroke = fg;
+                var tb = ch as TextBlock;
+                if (tb != null)
+                {
+                    tb.Text = text;
+                    tb.Foreground = fg;
+                }
+            }
         }
 
         public static void StyleInput(Control ctrl, double minWidth = 180)

@@ -626,10 +626,7 @@ namespace AmuranDesktop
                 var d = await _api.GetJson("/api/status");
                 _installRole = ApiClient.Str(d, "install_role", _role);
                 bool relayOn = ApiClient.Bool(d, "relay_connected", false);
-                _relayBadgeText.Text = relayOn ? "Relay: Connected" : "Relay: Offline";
-                _relayBadge.Background = relayOn ? Theme.BrushFrom("#0E261C") : Theme.WarnBg;
-                _relayBadge.BorderBrush = relayOn ? Theme.BrushFrom("#1F5C41") : Theme.WarnBorder;
-                _relayBadgeText.Foreground = relayOn ? Theme.BrushFrom("#34D399") : Theme.WarnText;
+                NativeUI.UpdateBadge(_relayBadge, relayOn ? "Relay: Connected" : "Relay: Offline", relayOn ? "ok" : "warn");
 
                 string ak = ApiClient.Str(d, "active_key");
                 _keyBadgeText.Text = string.IsNullOrEmpty(ak) ? "Key: None" : ("Key: " + ak);
@@ -952,12 +949,12 @@ namespace AmuranDesktop
                 };
                 screenBox.Children.Add(waitLbl);
 
-                var locPill = new Border { Background = Theme.BrushFrom("#D9050807"), BorderBrush = Theme.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(999), Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8) };
+                var locPill = new Border { Background = Theme.BrushFrom("#D9050807"), BorderBrush = Theme.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8) };
                 locPill.Child = new TextBlock { Text = loc + roleTag, Foreground = Theme.Muted, FontSize = 10, FontWeight = FontWeights.SemiBold };
                 screenBox.Children.Add(locPill);
 
                 string e2eeText = "AES-256-GCM" + (mastersCount > 1 ? " · " + mastersCount + " Masters" : "") + (!allowCtrl ? " · View-Only" : "");
-                var e2eePill = new Border { Background = Theme.BrushFrom("#D9050807"), BorderBrush = Theme.BrushFrom("#7010B981"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(999), Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8) };
+                var e2eePill = new Border { Background = Theme.BrushFrom("#D9050807"), BorderBrush = Theme.BrushFrom("#7010B981"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(7, 2, 7, 2), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8) };
                 e2eePill.Child = new TextBlock { Text = e2eeText, Foreground = Theme.BrushFrom("#34D399"), FontSize = 10, FontWeight = FontWeights.Bold };
                 screenBox.Children.Add(e2eePill);
 
@@ -1360,17 +1357,11 @@ namespace AmuranDesktop
                 int activeMasters = (d.ContainsKey("active_masters") && d["active_masters"] is ArrayList) ? ((ArrayList)d["active_masters"]).Count : 0;
                 if (authCount > 0)
                 {
-                    _statusPillText.Text = activeMasters > 0 ? "Monitored by Master" : "Key Installed · Auto-Connecting";
-                    _statusPill.Background = Theme.BrushFrom("#0E261C");
-                    _statusPill.BorderBrush = Theme.BrushFrom("#1F5C41");
-                    _statusPillText.Foreground = Theme.BrushFrom("#34D399");
+                    NativeUI.UpdateBadge(_statusPill, activeMasters > 0 ? "Monitored by Master" : "Key Installed · Auto-Connecting", "ok");
                 }
                 else
                 {
-                    _statusPillText.Text = "Awaiting Master Key";
-                    _statusPill.Background = Theme.WarnBg;
-                    _statusPill.BorderBrush = Theme.WarnBorder;
-                    _statusPillText.Foreground = Theme.WarnText;
+                    NativeUI.UpdateBadge(_statusPill, "Awaiting Master Key", "warn");
                 }
             }
             catch { }

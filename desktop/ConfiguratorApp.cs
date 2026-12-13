@@ -594,10 +594,7 @@ namespace AmuranDesktop
                 _roomId = ApiClient.Str(d, "room_id");
                 _installRole = ApiClient.Str(d, "install_role", _role);
                 bool relayOn = ApiClient.Bool(d, "relay_connected", false);
-                _relayBadgeText.Text = relayOn ? "Relay: Connected" : "Relay: Offline";
-                _relayBadge.Background = relayOn ? Theme.BrushFrom("#0E261C") : Theme.WarnBg;
-                _relayBadge.BorderBrush = relayOn ? Theme.BrushFrom("#1F5C41") : Theme.WarnBorder;
-                _relayBadgeText.Foreground = relayOn ? Theme.BrushFrom("#34D399") : Theme.WarnText;
+                NativeUI.UpdateBadge(_relayBadge, relayOn ? "Relay: Connected" : "Relay: Offline", relayOn ? "ok" : "warn");
 
                 string ak = ApiClient.Str(d, "active_key");
                 _keyBadgeText.Text = string.IsNullOrEmpty(ak) ? "Active Key: None" : ("Active Key: " + ak);
@@ -833,13 +830,11 @@ namespace AmuranDesktop
                 var d = await _api.GetJson("/api/transport/status");
                 string tsIp = ApiClient.Str(d, "tailscale_ip");
                 bool tsInst = ApiClient.Bool(d, "tailscale_installed", false);
-                _tsStatusText.Text = !string.IsNullOrEmpty(tsIp) ? ("Tailscale: " + tsIp) : (tsInst ? "Tailscale: Installed (Signed Out)" : "Tailscale: Not Installed");
-                _tsStatusBadge.Background = !string.IsNullOrEmpty(tsIp) ? Theme.BrushFrom("#0E261C") : Theme.Panel2;
+                NativeUI.UpdateBadge(_tsStatusBadge, !string.IsNullOrEmpty(tsIp) ? ("Tailscale: " + tsIp) : (tsInst ? "Tailscale: Installed (Signed Out)" : "Tailscale: Not Installed"), !string.IsNullOrEmpty(tsIp) ? "ok" : "neutral");
 
                 string cfUrl = ApiClient.Str(d, "cloudflared_url");
                 bool cfInst = ApiClient.Bool(d, "cloudflared_installed", false);
-                _cfStatusText.Text = !string.IsNullOrEmpty(cfUrl) ? ("Cloudflare: " + cfUrl) : (cfInst ? "Cloudflare: Installed (Stopped)" : "Cloudflare: Not Installed");
-                _cfStatusBadge.Background = !string.IsNullOrEmpty(cfUrl) ? Theme.BrushFrom("#0E261C") : Theme.Panel2;
+                NativeUI.UpdateBadge(_cfStatusBadge, !string.IsNullOrEmpty(cfUrl) ? ("Cloudflare: " + cfUrl) : (cfInst ? "Cloudflare: Installed (Stopped)" : "Cloudflare: Not Installed"), !string.IsNullOrEmpty(cfUrl) ? "ok" : "neutral");
             }
             catch { }
         }
