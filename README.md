@@ -9,7 +9,38 @@
 
 ## Overview
 
-**AMURAN Monitor** is an open-source classroom monitoring and computer management platform engineered in **Go** and **HTML5/WebSockets**. It is built as a clean-room recreation that takes architectural, cryptographic, and feature-set references from **[Veyon (Virtual Eye On Networks)](https://github.com/veyon/veyon)** while adding cross-ISP WAN connectivity, zero-trust end-to-end encryption, and simultaneous Dual-Master (Primary + Co-Master) support.
+**AMURAN Monitor (v3.1)** is an open-source classroom monitoring and computer management platform engineered in **Go**, native **Windows WPF (.NET)**, and native **Android Java** (`minSdk 26`). It is built as a clean-room recreation that takes architectural, cryptographic, and feature-set references from **[Veyon (Virtual Eye On Networks)](https://github.com/veyon/veyon)** while adding cross-ISP WAN connectivity, zero-trust end-to-end encryption, simultaneous Dual-Master (Primary + Co-Master) support, and a dedicated **Android Master (View-Only)** mobile companion.
+
+---
+
+## Quick Installation (End Users — Download Latest v3.1)
+
+> [!IMPORTANT]
+> **Download the latest `v3.1` (`v3.1.2`) installers below rather than older archived builds in `releases/versions/` (`v2.0-stable`, `v2.1`, `v2.2`).** Older versions lack silent background startup fixes, Android uninstall approval alerts, adaptive/manual stream quality switching, and Tailscale jitter fixes.
+>
+> **Android App Notice:** The Android APK (`AMURAN-Monitor-Android-v3.1.apk`) is **strictly for the Master role** and supports **live screen monitoring (View-Only), Snapshot saving, Stop/Remove Student, and Uninstall Permission approvals for now**. Remote mouse/keyboard control from Android is not included yet (use the Windows PC **Master** app for full remote input control).
+
+### Direct Downloads (Latest `v3.1`)
+
+| Platform | Role &amp; Capabilities | Direct Download (Latest Recommended) | Repository File |
+|---|---|---|---|
+| **Windows PC** (10 / 11 x64) | Installer lets you pick **Student PC**, **Master PC** (Monitor + Remote Control), or **Both (Dual-Role)** | [**Download AMURAN-Monitor-Setup.exe**](https://github.com/BK-1996/AMURAN-Moniter/raw/main/releases/AMURAN-Monitor-Setup.exe) | [releases/AMURAN-Monitor-Setup.exe](releases/AMURAN-Monitor-Setup.exe) |
+| **Android** (8.0+) | **Master Role Only · View-Only Monitor** (live screen viewing, quality selector, landscape mode &amp; live uninstall alerts) | [**Download AMURAN-Monitor-Android-v3.1.apk**](https://github.com/BK-1996/AMURAN-Moniter/raw/main/releases/AMURAN-Monitor-Android-v3.1.apk) | [releases/AMURAN-Monitor-Android-v3.1.apk](releases/AMURAN-Monitor-Android-v3.1.apk) |
+
+Verify SHA-256 hashes anytime against [`releases/versions/v3.1/SHA256SUMS.txt`](releases/versions/v3.1/SHA256SUMS.txt).
+
+### Windows PC Setup Steps
+1. Download and run [**AMURAN-Monitor-Setup.exe**](https://github.com/BK-1996/AMURAN-Moniter/raw/main/releases/AMURAN-Monitor-Setup.exe) (delete older Setup files in `Downloads` so you don't accidentally downgrade).
+2. Choose your PC's role in the Setup Wizard (**Master PC**, **Student PC**, or **Both**).
+3. On a **Master PC**, open **AMURAN Configurator** -> generate a key (password is optional on PC) and save a `.amuranauth` (or `.veyonauth`) onboarding file, or export an `.amuranmaster` bundle for Android.
+4. On each **Student PC**, open **AMURAN Student** -> import the `.amuranauth` / `.veyonauth` file once. Future startups and cross-network reconnects happen automatically.
+5. Follow **[docs/AMURAN-Monitor-Guide.txt](docs/AMURAN-Monitor-Guide.txt)** (also installed to your Desktop on Master/Both PCs) for full step-by-step instructions.
+
+### Android Master Setup Steps (**Master Role · View-Only**)
+1. Download and install [**AMURAN-Monitor-Android-v3.1.apk**](https://github.com/BK-1996/AMURAN-Moniter/raw/main/releases/AMURAN-Monitor-Android-v3.1.apk) on your Android device.
+2. Open **Setup & Key**: enter a Classroom Key Name and **Master Password (required on Android)** -> tap **Generate Key** -> tap **Export `.amuranauth`** (or tap **Cross-ISP Relay & Import Options** -> **Import Key** to load an `.amuranmaster` bundle exported from your PC Master).
+3. Import that `.amuranauth` file onto your Student PC(s) once.
+4. On the **Monitors** tab, tap **Scan** (same Wi-Fi) or enter the Student's Wi-Fi / Tailscale IP in **Setup & Key -> Connect**. Tap any Student card to **Watch** live (with **Auto / High / Med / Low** stream quality and **Landscape** fullscreen), and receive instant push/dialog notifications whenever a Student attempts to uninstall.
 
 ---
 
@@ -27,43 +58,47 @@ AMURAN Monitor directly references the open-source design of **[github.com/veyon
 
 ## Extra Features Added in AMURAN Monitor
 
-| Capability | Original Veyon | AMURAN Monitor |
+| Capability | Original Veyon | AMURAN Monitor (`v3.1`) |
 |---|---|---|
-| **Cross-ISP / WAN Monitoring** | Requires LAN or manual VPN setup | Built-in outbound WebSocket Reverse-Tunnel Relay (`amuran-relay`) — works behind CGNAT & home routers without port forwarding, plus optional Tailscale detection |
+| **Cross-ISP / WAN Monitoring** | Requires LAN or manual VPN setup | Built-in outbound WebSocket Reverse-Tunnel Relay (`amuran-relay`) + automatic Tailscale `100.64.0.0/10` / Cloudflare permission-gated setup |
+| **Android Master Companion** | Desktop only | Dedicated Android APK (`Master` role, View-Only monitoring, landscape pinch-to-zoom, live uninstall Approve/Deny alerts) |
+| **Adaptive + Manual Quality** | Fixed framebuffer encoding | Automatic bandwidth adaptation (5-tier WAN/mobile ladder + sliding-window backpressure) plus manual `Auto` / `High` / `Medium` / `Low` selector |
 | **End-to-End Encryption (E2EE)** | Unencrypted VNC stream unless wrapped in VPN/SSH | Ephemeral **ECDH P-256 + AES-256-GCM AEAD** per Master-Agent session with monotonic sequence anti-replay |
 | **Dual-Master / Co-Master** | Single-key session model | Simultaneous **Primary Master + Co-Master** monitoring & control with independent RSA keys & E2EE sessions |
-| **Zero-CLI Student Onboarding** | Manual key copy + Configurator setup | One-file `.veyonauth` bundle (auto-detected when placed beside `amuran-agent.exe` or picked via native Windows file dialog) |
+| **One-File Student Onboarding** | Manual key copy + Configurator setup | Native `.amuranauth` (plus `.veyonauth` compatibility) self-auto-import bundle with optional Master Password (required on Android Master) |
 | **Anti-Trojan Upload Guard** | Unrestricted file transfer | Sanitizes filenames, blocks path traversal, and blocks executable/script uploads (`.exe`, `.bat`, `.ps1`, `.dll`, `.msi`, etc.) |
 | **Brute-Force Protection** | Basic rejection | Fail-closed startup + automatic 60-second lockout after 3 failed RSA auth attempts |
-| **Web Master Console** | Qt desktop GUI | Browser-based Master & Configurator dashboard with live thumbnails, room filters, and Security Audit panel |
-| **Single-File Installer & Uninstaller** | MSI/NSIS | Self-extracting `AMURAN-Monitor-Setup.exe` + Windows Apps & Features registered `amuran-uninstall.exe` |
+| **Native Desktop & Protected Uninstaller** | Qt desktop GUI + MSI | Standalone dark WPF apps (`AMURAN Monitor` & `AMURAN Configurator`), Windows Setup Wizard with Role Separation, and Master-permission-guarded `amuran-uninstall.exe` |
 
 ---
 
-## Quick Installation (End Users)
+## Older Versions / Restore Points
 
-1. Download **`AMURAN-Monitor-Setup.exe`** from [Releases](releases/AMURAN-Monitor-Setup.exe) (or build from source below).
-2. Run `AMURAN-Monitor-Setup.exe` to install into `%LOCALAPPDATA%\AMURAN Monitor` with Desktop & Start Menu shortcuts.
-3. Double-click **AMURAN Monitor** on your Desktop (opens `http://127.0.0.1:8080`).
-4. Follow **[docs/AMURAN-Monitor-Guide.txt](docs/AMURAN-Monitor-Guide.txt)** (also placed on your Desktop) to generate/import keys and connect Student PCs.
+We strongly recommend using the latest **v3.1** downloads above. Archived builds remain available for reference in [`VERSIONS.md`](VERSIONS.md) (`releases/versions/`).
 
 ---
 
 ## Building from Source
 
-Requires **Go 1.21+** (zero external Go module dependencies — builds offline).
+Requires **Go 1.21+** (zero external Go module dependencies — builds offline). Android APK builds require **Android SDK + JDK 11+** via [`android/build-apk.ps1`](android/build-apk.ps1).
 
 ```powershell
 cd core
 go test -v ./...
 
-# Build stripped Windows binaries
-go build -ldflags="-s -w" -o ..\dist\bin\amuran-relay.exe .\cmd\amuran-relay
-go build -ldflags="-s -w" -o ..\dist\bin\amuran-agent.exe .\cmd\amuran-agent
-go build -ldflags="-s -w" -o ..\dist\bin\amuran-master.exe .\cmd\amuran-master
+# Build silent GUI Windows binaries (-H=windowsgui)
+go build -ldflags="-s -w -H=windowsgui" -o ..\dist\bin\amuran-relay.exe .\cmd\amuran-relay
+go build -ldflags="-s -w -H=windowsgui" -o ..\dist\bin\amuran-agent.exe .\cmd\amuran-agent
+go build -ldflags="-s -w -H=windowsgui" -o ..\dist\bin\amuran-master.exe .\cmd\amuran-master
+go build -ldflags="-s -w -H=windowsgui" -o ..\dist\AMURAN-Monitor.exe .\cmd\amuran-launcher
+go build -ldflags="-s -w -H=windowsgui" -o ..\dist\amuran-uninstall.exe .\cmd\amuran-uninstall
+go build -ldflags="-s -w -H=windowsgui" -o ..\dist\bin\amuran-configurator.exe .\cmd\amuran-configurator
 go build -ldflags="-s -w" -o ..\dist\bin\amuran-cli.exe .\cmd\amuran-cli
-go build -ldflags="-s -w" -o ..\dist\AMURAN-Monitor.exe .\cmd\amuran-launcher
-go build -ldflags="-s -w" -o ..\dist\amuran-uninstall.exe .\cmd\amuran-uninstall
+```
+
+```powershell
+# Build signed release Android APK -> releases\AMURAN-Monitor-Android-v3.1.apk
+powershell -NoProfile -ExecutionPolicy Bypass -File .\android\build-apk.ps1
 ```
 
 ---

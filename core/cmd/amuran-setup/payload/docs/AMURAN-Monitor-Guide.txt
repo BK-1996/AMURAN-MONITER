@@ -68,8 +68,10 @@ Inside AMURAN Configurator -> "Student Onboarding":
   2. Relay URL: filled automatically by Tailscale/Cloudflare, or ws://127.0.0.1:8443.
   3. Format: AMURAN Auth (.amuranauth — Primary) or Veyon (.veyonauth).
   4. Transport Mode: Auto, Tailscale Mesh, or Cloudflare Tunnel.
-  5. Import & Uninstall Password (recommended): enter a Master password.
-  6. Click "Create & Save As..." (opens native Save As dialog) or "Download in Browser".
+  5. Import & Uninstall Password (optional on PC): enter a password if you want
+     Students to be able to uninstall offline using that password.
+  6. Click "Create & Save As..." (opens native Save As dialog), or click
+     "Export Android Bundle (.amuranmaster)..." to pair with Android Master.
 
 --------------------------------------------------------------------------------
 STEP 4: AUTOMATED STUDENT PC SETUP (IMPORT KEY ONLY)
@@ -103,9 +105,24 @@ NETWORK TOGGLE, STOP AGENT & UNINSTALL PERMISSION GUARD
   Click "Stop Agent" on the toolbar to authorize the Student PC to exit cleanly
   and remove its automatic Windows startup entry.
 - Protected Uninstaller (amuran-uninstall.exe):
-  Running amuran-uninstall.exe automatically requests live permission from the
-  connected Master Console (popping up Approve/Deny in your Master browser UI),
-  or requires the Master Import/Admin Password if the Master is offline.
+  Running amuran-uninstall.exe on a Student PC automatically requests live
+  permission from the connected PC Master Desktop UI or Android Master push
+  notification (Approve / Deny). If Master is offline or unreachable and a
+  Master Password was configured on the key, the uninstaller prompts for that
+  password instead. (Master / Both PCs never require permission to uninstall.)
+
+--------------------------------------------------------------------------------
+ANDROID MASTER COMPANION APP (VIEW-ONLY MONITOR ROLE)
+--------------------------------------------------------------------------------
+- Install AMURAN-Monitor-Android-v3.1.apk on your Android device (always use
+  the latest v3.1 release rather than older versions).
+- Android acts strictly as the MASTER role and supports VIEW-ONLY live monitoring
+  (pinch-to-zoom, Quality: Auto/High/Med/Low, Landscape, Snapshots, Stop/Remove,
+  and live Uninstall Approval notifications) — remote mouse/keyboard control from
+  Android is not supported yet.
+- Setting a Master Password is REQUIRED on Android when generating/exporting a
+  classroom key (.amuranauth), ensuring Student PCs can also verify uninstall
+  offline with that password.
 - Optional IT Admin Windows Logon Task & Reboot Recovery:
   Run docs\Deploy-Student-Service.ps1 as Administrator in a lab to configure
   Windows Firewall rules and an ONLOGON Task Scheduler recovery job.
