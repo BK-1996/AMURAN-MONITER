@@ -1,11 +1,14 @@
 package com.bk.amuran;
 
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Handler;
 import android.os.Looper;
+import android.widget.Toast;
 import com.bk.amuran.core.AmuranCrypto;
 import com.bk.amuran.core.AmuranMasterClient;
 import com.bk.amuran.core.MiniJson;
@@ -13,8 +16,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -40,6 +45,8 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
     private Runnable networkRefreshTask;
 
     private String lastError = "";
+    private Activity activePermActivity = null;
+    private final List<AmuranMasterClient.PermissionRequestItem> pendingPermissions = new ArrayList<>();
 
     private MasterSessionManager(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
@@ -50,6 +57,8 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
             prefs.edit().putString("master_id", savedId).apply();
         }
         this.client = new AmuranMasterClient(savedId, this);
+        this.client.setActiveWatchQuality(prefs.getString("watch_quality", "auto"));
+        this.client.setPermissionListener(this::enqueuePermissionRequest);
         this.networkRefreshTask = () -> {
             client.onNetworkChanged();
             if (client.getIdentity() != null) {
@@ -137,6 +146,69 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
 
     public String getLastError() {
         return lastError;
+    }
+
+    public String getWatchQuality() {
+        return client.getActiveWatchQuality();
+    }
+
+    public void setWatchQuality(String qualityMode) {
+        client.setActiveWatchQuality(qualityMode);
+        prefs.edit().putString("watch_quality", client.getActiveWatchQuality()).apply();
+    }
+
+    public void attachPermissionUi(Activity activity) {
+        mainHandler.post(() -> {
+            activePermActivity = activity;
+            drainPendingPermissions();
+        });
+    }
+
+    public void detachPermissionUi(Activity activity) {
+        mainHandler.post(() -> {
+            if (activePermActivity == activity) {
+                activePermActivity = null;
+            }
+        });
+    }
+
+    private void enqueuePermissionRequest(AmuranMasterClient.PermissionRequestItem item) {
+        if (item == null) return;
+        mainHandler.post(() -> {
+            pendingPermissions.add(item);
+            drainPendingPermissions();
+        });
+    }
+
+    private void drainPendingPermissions() {
+        Activity act = activePermActivity;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        while (!pendingPermissions.isEmpty()) {
+            AmuranMasterClient.PermissionRequestItem item = pendingPermissions.remove(0);
+            showPermissionDialog(act, item);
+        }
+    }
+
+    private void showPermissionDialog(Activity act, AmuranMasterClient.PermissionRequestItem req) {
+        String host = (req.hostname != null && !req.hostname.isEmpty()) ? req.hostname : req.agentId;
+        String user = (req.username != null && !req.username.isEmpty()) ? req.username : "Student";
+        String action = (req.action != null && !req.action.isEmpty()) ? req.action.toUpperCase() : "UNINSTALL";
+        String reason = (req.reason != null && !req.reason.isEmpty()) ? req.reason : "Student requested approval";
+
+        new AlertDialog.Builder(act)
+                .setTitle("Master Permission Required")
+                .setMessage("Computer: " + host + "\nUser: " + user + "\nRequested Action: " + action
+                        + "\nReason: " + reason + "\n\nApprove this request?")
+                .setCancelable(false)
+                .setPositiveButton("Approve " + action, (d, w) -> {
+                    client.respondPermission(req.agentId, req.requestId, true, "Approved by Android Master");
+                    Toast.makeText(act, "Approved " + action + " for " + host, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("Deny", (d, w) -> {
+                    client.respondPermission(req.agentId, req.requestId, false, "Denied by Android Master");
+                    Toast.makeText(act, "Denied " + action + " for " + host, Toast.LENGTH_SHORT).show();
+                })
+                .show();
     }
 
     private void restoreSavedConfig() {

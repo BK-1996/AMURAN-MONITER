@@ -1,6 +1,7 @@
 package com.bk.amuran;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
@@ -46,6 +47,7 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     private TextView pausedOverlay;
     private TextView titleView;
     private TextView metaView;
+    private Button qualityBtn;
     private Button rotateBtn;
     private boolean isLandscape = false;
     private byte[] pendingSaveBytes;
@@ -164,6 +166,12 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
         infoCol.addView(metaView);
         topHud.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        qualityBtn = AmuranUiKit.makePillAction(this, qualityPillLabel(mgr.getWatchQuality()), "normal", v -> showQualityPicker());
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        qLp.rightMargin = AmuranUiKit.dp(this, 6);
+        topHud.addView(qualityBtn, qLp);
+
         rotateBtn = AmuranUiKit.makePillAction(this, "Rotate", "primary", v -> toggleOrientation());
         LinearLayout.LayoutParams rotLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -189,6 +197,42 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
         renderCurrentFrame();
     }
 
+    private String qualityPillLabel(String q) {
+        if ("high".equals(q)) return "HD";
+        if ("medium".equals(q)) return "Med";
+        if ("low".equals(q)) return "Low";
+        return "Auto";
+    }
+
+    private void showQualityPicker() {
+        final String[] labels = new String[] {
+                "Auto (Adapts to Mobile/Wi-Fi Speed)",
+                "High (Sharp HD)",
+                "Medium (480p Balanced)",
+                "Low (Low-Data / Slow Internet)"
+        };
+        final String[] modes = new String[] { "auto", "high", "medium", "low" };
+        String cur = mgr.getWatchQuality();
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i].equals(cur)) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Stream Quality")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    String nextMode = modes[which];
+                    mgr.setWatchQuality(nextMode);
+                    if (qualityBtn != null) qualityBtn.setText(qualityPillLabel(nextMode));
+                    if (!agentId.isEmpty()) {
+                        mgr.getClient().requestRemoteView(agentId, true, nextMode);
+                    }
+                    Toast.makeText(this, "Stream quality: " + labels[which], Toast.LENGTH_SHORT).show();
+                    d.dismiss();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     private void toggleOrientation() {
         isLandscape = !isLandscape;
         setRequestedOrientation(isLandscape
@@ -208,15 +252,17 @@ public final class RemoteViewActivity extends Activity implements AmuranMasterCl
     @Override
     protected void onResume() {
         super.onResume();
+        mgr.attachPermissionUi(this);
         mgr.addDirectFrameListener(this);
         if (!agentId.isEmpty()) {
-            mgr.getClient().requestRemoteView(agentId, true);
+            mgr.getClient().requestRemoteView(agentId, true, mgr.getWatchQuality());
             mgr.getClient().requestScreenshot(agentId);
         }
     }
 
     @Override
     protected void onPause() {
+        mgr.detachPermissionUi(this);
         mgr.removeDirectFrameListener(this);
         if (!agentId.isEmpty()) {
             mgr.getClient().requestRemoteView(agentId, false);

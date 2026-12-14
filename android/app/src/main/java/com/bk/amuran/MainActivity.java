@@ -127,6 +127,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
     @Override
     protected void onResume() {
         super.onResume();
+        mgr.attachPermissionUi(this);
         mgr.addListener(this);
         refreshAllUi();
         if (!autoScannedOnce && mgr.getClient().getIdentity() != null) {
@@ -138,6 +139,7 @@ public final class MainActivity extends Activity implements AmuranMasterClient.O
 
     @Override
     protected void onPause() {
+        mgr.detachPermissionUi(this);
         mgr.removeListener(this);
         super.onPause();
     }

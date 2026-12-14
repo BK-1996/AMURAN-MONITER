@@ -43,6 +43,7 @@ public final class AmuranMasterClient {
     public static final String FEATURE_REMOTE_VIEW = "a18e545b-1321-4d4e-ac34-adc421c6e9c8";
     public static final String FEATURE_SCREENSHOT = "d5ee3aac-2a87-4d05-b827-0c20344490bd";
     public static final String FEATURE_STOP_AGENT = "c8e12a90-4a11-4f5c-b9e2-119988776601";
+    public static final String FEATURE_APPROVE_PERMISSION = "c8e12a90-4a11-4f5c-b9e2-119988776603";
     public static final String FEATURE_UNPAIR_MASTER = "c8e12a90-4a11-4f5c-b9e2-119988776604";
 
     public interface Observer {
@@ -50,6 +51,20 @@ public final class AmuranMasterClient {
         void onAgentsChanged();
         void onAgentFrameUpdated(String agentId);
         void onError(String message);
+    }
+
+    public static final class PermissionRequestItem {
+        public String requestId = "";
+        public String agentId = "";
+        public String hostname = "";
+        public String username = "";
+        public String action = "";
+        public String reason = "";
+        public String timestamp = "";
+    }
+
+    public interface PermissionListener {
+        void onPermissionRequest(PermissionRequestItem request);
     }
 
     public static final class AgentState {
@@ -97,6 +112,8 @@ public final class AmuranMasterClient {
     private volatile String customRoomId = "";
     private volatile String customRoomSecret = "";
     private volatile String activeWatchAgentId = "";
+    private volatile String activeWatchQuality = "auto";
+    private volatile PermissionListener permissionListener;
     private volatile boolean running = false;
     private volatile boolean relayConnected = false;
 
@@ -108,6 +125,7 @@ public final class AmuranMasterClient {
     private final Map<String, Long> lastAuthAttemptAt = new ConcurrentHashMap<>();
     private final Map<String, Boolean> dismissedIds = new ConcurrentHashMap<>();
     private final Map<String, Boolean> dismissedIps = new ConcurrentHashMap<>();
+    private final Map<String, Long> seenPermissionIds = new ConcurrentHashMap<>();
 
     public static boolean isNonLoopbackIp(String ip) {
         if (ip == null) return false;
@@ -470,16 +488,56 @@ public final class AmuranMasterClient {
         return agentId != null ? agents.get(agentId) : null;
     }
 
+    public void setPermissionListener(PermissionListener listener) {
+        this.permissionListener = listener;
+    }
+
+    public String getActiveWatchQuality() {
+        return activeWatchQuality;
+    }
+
+    public void setActiveWatchQuality(String qualityMode) {
+        String q = qualityMode == null ? "auto" : qualityMode.trim().toLowerCase();
+        if (!"high".equals(q) && !"medium".equals(q) && !"low".equals(q)) {
+            q = "auto";
+        }
+        this.activeWatchQuality = q;
+    }
+
     /**
      * Requests or stops live view-only screen stream for the given agent (FeatureRemoteView).
      */
     public void requestRemoteView(String agentId, boolean start) {
+        requestRemoteView(agentId, start, activeWatchQuality);
+    }
+
+    public void requestRemoteView(String agentId, boolean start, String qualityMode) {
+        if (qualityMode != null && !qualityMode.trim().isEmpty()) {
+            setActiveWatchQuality(qualityMode);
+        }
         if (start && agentId != null && !agentId.isEmpty()) {
             activeWatchAgentId = agentId;
         } else if (!start && agentId != null && agentId.equals(activeWatchAgentId)) {
             activeWatchAgentId = "";
         }
-        sendViewOnlyFeature(agentId, FEATURE_REMOTE_VIEW, start ? "start" : "stop");
+        Map<String, Object> args = null;
+        if (start) {
+            args = new LinkedHashMap<>();
+            args.put("quality_mode", activeWatchQuality);
+        }
+        sendViewOnlyFeature(agentId, FEATURE_REMOTE_VIEW, start ? "start" : "stop", args);
+    }
+
+    /**
+     * Responds to a Student Master-Permission Request (e.g. UNINSTALL approval/denial).
+     */
+    public void respondPermission(String agentId, String requestId, boolean approved, String reason) {
+        if (agentId == null || agentId.isEmpty() || requestId == null || requestId.isEmpty()) return;
+        Map<String, Object> args = new LinkedHashMap<>();
+        args.put("request_id", requestId);
+        args.put("approved", approved);
+        args.put("reason", reason != null ? reason : (approved ? "Approved by Android Master" : "Denied by Android Master"));
+        sendViewOnlyFeature(agentId, FEATURE_APPROVE_PERMISSION, "start", args);
     }
 
     /**
@@ -536,22 +594,34 @@ public final class AmuranMasterClient {
     }
 
     private void sendViewOnlyFeature(String agentId, String featureUid, String action) {
+        sendViewOnlyFeature(agentId, featureUid, action, null);
+    }
+
+    private void sendViewOnlyFeature(String agentId, String featureUid, String action, Map<String, Object> arguments) {
         if (!FEATURE_REMOTE_VIEW.equals(featureUid)
                 && !FEATURE_SCREENSHOT.equals(featureUid)
                 && !FEATURE_STOP_AGENT.equals(featureUid)
+                && !FEATURE_APPROVE_PERMISSION.equals(featureUid)
                 && !FEATURE_UNPAIR_MASTER.equals(featureUid)) {
-            return; // Enforce View-Only + Stop/Unpair Agent contract (zero remote control)
+            return; // Enforce View-Only + Stop/Approve/Unpair Agent contract (zero remote control)
         }
-        ioExec.execute(() -> sendViewOnlyFeatureNow(agentId, featureUid, action));
+        ioExec.execute(() -> sendViewOnlyFeatureNow(agentId, featureUid, action, arguments));
     }
 
     private void sendViewOnlyFeatureNow(String agentId, String featureUid, String action) {
+        sendViewOnlyFeatureNow(agentId, featureUid, action, null);
+    }
+
+    private void sendViewOnlyFeatureNow(String agentId, String featureUid, String action, Map<String, Object> arguments) {
         try {
             E2EESession sess = sessionsByAgent.get(agentId);
             if (sess == null || sess.aesKey == null) return;
             Map<String, Object> cmd = new LinkedHashMap<>();
             cmd.put("feature_uid", featureUid);
             cmd.put("action", action);
+            if (arguments != null && !arguments.isEmpty()) {
+                cmd.put("arguments", arguments);
+            }
             long seq = sess.sendSeq.incrementAndGet();
             String ct = AmuranCrypto.sealMessage(sess.aesKey, AmuranCrypto.DIR_MASTER_TO_AGENT, seq,
                     MiniJson.stringify(cmd).getBytes(StandardCharsets.UTF_8));
@@ -726,7 +796,9 @@ public final class AmuranMasterClient {
                     st.online = true;
                     st.role = MiniJson.str(payload, "role");
                     if (from.equals(activeWatchAgentId)) {
-                        sendViewOnlyFeatureNow(from, FEATURE_REMOTE_VIEW, "start");
+                        Map<String, Object> args = new LinkedHashMap<>();
+                        args.put("quality_mode", activeWatchQuality);
+                        sendViewOnlyFeatureNow(from, FEATURE_REMOTE_VIEW, "start", args);
                     }
                     if (observer != null) observer.onAgentsChanged();
                     break;
@@ -765,6 +837,27 @@ public final class AmuranMasterClient {
                             });
                         }
                         if (observer != null) observer.onAgentFrameUpdated(from);
+                    } else if ("permission_request".equals(innerType)) {
+                        Map<String, Object> reqMap = MiniJson.parseObject(new String(plain, StandardCharsets.UTF_8));
+                        String reqId = MiniJson.str(reqMap, "request_id");
+                        if (!reqId.isEmpty() && seenPermissionIds.putIfAbsent(reqId, System.currentTimeMillis()) == null) {
+                            PermissionRequestItem item = new PermissionRequestItem();
+                            item.requestId = reqId;
+                            String aid = MiniJson.str(reqMap, "agent_id");
+                            item.agentId = aid.isEmpty() ? from : aid;
+                            item.hostname = MiniJson.str(reqMap, "hostname");
+                            item.username = MiniJson.str(reqMap, "username");
+                            item.action = MiniJson.str(reqMap, "action");
+                            item.reason = MiniJson.str(reqMap, "reason");
+                            item.timestamp = MiniJson.str(reqMap, "timestamp");
+                            AgentState st = agents.get(from);
+                            if (item.hostname.isEmpty() && st != null) item.hostname = st.hostname;
+                            if (item.username.isEmpty() && st != null) item.username = st.username;
+                            PermissionListener pl = permissionListener;
+                            if (pl != null) {
+                                pl.onPermissionRequest(item);
+                            }
+                        }
                     }
                     break;
                 }

@@ -132,7 +132,7 @@ $lblDesc.Size = New-Object System.Drawing.Size(492, 86)
 $guardNote = if ($role -eq "master" -or $role -eq "both") {
     "Role '$($role.ToUpper())' does not require Master password or approval to uninstall."
 } else {
-    "Student protection active: Master approval or Master password is required before removal."
+    "Student protection active: your PC or Android Master will receive an Approve/Deny prompt (or use Master Password if configured)."
 }
 $lblDesc.Text = "Installation folder:`n$instDir`n`n$guardNote`nClick Uninstall to completely remove files, shortcuts, and background services."
 $body.Controls.Add($lblDesc)
@@ -170,7 +170,10 @@ $btnAction.Add_Click({
     $btnAction.Enabled = $false
     $btnClose.Enabled = $false
     $pb.Style = 'Marquee'
-    $logBox.Text = "Checking permissions and removing AMURAN Monitor ($role role)...`r`n"
+    $logBox.Text = "Initializing removal for AMURAN Monitor v3.1 ($role role)...`r`n"
+    if ($role -ne "master" -and $role -ne "both") {
+        $logBox.AppendText("Sending live permission request to connected PC / Android Master (wait up to 45s)...`r`n")
+    }
     [System.Windows.Forms.Application]::DoEvents()
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -202,7 +205,7 @@ $btnAction.Add_Click({
         $pb.Value = 0
         $hSub.Text = "Uninstall Blocked (Master Permission Required)"
         $hSub.ForeColor = $cDanger
-        $lblDesc.Text = "Uninstall was refused because Master approval or the Master Password was missing/invalid."
+        $lblDesc.Text = "Uninstall was refused. Check the log below (ensure PC or Android Master is online to tap Approve, or enter the Master Password if configured)."
         $btnClose.Text = "Close"
         $btnClose.Enabled = $true
         $btnAction.Text = "Retry"

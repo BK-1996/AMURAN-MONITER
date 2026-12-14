@@ -50,11 +50,11 @@ func defaultAgentConfigPath() string {
 	return filepath.Join(home, ".amuran-monitor", "agent-config.json")
 }
 
-func requestAgentPermission(agentURL, password string) (approved, offline bool, via, msg string, reachable bool) {
+func requestAgentPermission(agentURL, password string) (approved, offline, hasPassword bool, via, msg string, reachable bool) {
 	healthClient := &http.Client{Timeout: 1500 * time.Millisecond}
 	hr, err := healthClient.Get(strings.TrimRight(agentURL, "/") + "/health")
 	if err != nil {
-		return false, true, "", err.Error(), false
+		return false, true, false, "", err.Error(), false
 	}
 	var h struct {
 		AuthorizedCount int `json:"authorized_count"`
@@ -62,7 +62,7 @@ func requestAgentPermission(agentURL, password string) (approved, offline bool, 
 	_ = json.NewDecoder(hr.Body).Decode(&h)
 	_ = hr.Body.Close()
 	if h.AuthorizedCount == 0 {
-		return true, false, "unmanaged", "no master keys configured", true
+		return true, false, false, "unmanaged", "no master keys configured", true
 	}
 
 	reqBody, _ := json.Marshal(map[string]string{
@@ -73,35 +73,36 @@ func requestAgentPermission(agentURL, password string) (approved, offline bool, 
 	permClient := &http.Client{Timeout: 55 * time.Second}
 	pr, err := permClient.Post(strings.TrimRight(agentURL, "/")+"/request-permission", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
-		return false, true, "", err.Error(), true
+		return false, true, false, "", err.Error(), false
 	}
 	defer pr.Body.Close()
 	var res struct {
-		Approved bool   `json:"approved"`
-		Offline  bool   `json:"offline"`
-		Via      string `json:"via"`
-		Message  string `json:"message"`
-		Error    string `json:"error"`
+		Approved    bool   `json:"approved"`
+		Offline     bool   `json:"offline"`
+		HasPassword bool   `json:"has_password"`
+		Via         string `json:"via"`
+		Message     string `json:"message"`
+		Error       string `json:"error"`
 	}
 	_ = json.NewDecoder(pr.Body).Decode(&res)
 	if res.Approved {
-		return true, false, res.Via, res.Message, true
+		return true, false, res.HasPassword, res.Via, res.Message, true
 	}
-	return false, res.Offline, res.Via, res.Error, true
+	return false, res.Offline, res.HasPassword, res.Via, res.Error, true
 }
 
 func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) error {
-	approved, offline, via, msg, reachable := requestAgentPermission(agentURL, password)
+	approved, offline, hasPassword, via, msg, reachable := requestAgentPermission(agentURL, password)
 	if reachable {
 		if approved {
 			fmt.Printf("  [+] Master permission granted (%s): %s\n", via, msg)
 			return nil
 		}
-		if offline && password == "" && !quiet {
+		if offline && hasPassword && password == "" && !quiet {
 			entered := win32.PromptPassword("AMURAN Monitor — Master Permission Required",
 				"Master is offline. Enter the Master Password to authorize uninstall:")
 			if entered != "" {
-				approved2, _, via2, msg2, _ := requestAgentPermission(agentURL, entered)
+				approved2, _, _, via2, msg2, _ := requestAgentPermission(agentURL, entered)
 				if approved2 {
 					fmt.Printf("  [+] Master permission granted (%s): %s\n", via2, msg2)
 					return nil
@@ -110,7 +111,11 @@ func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) erro
 			}
 		}
 		if msg == "" {
-			msg = "Master permission required to uninstall AMURAN Monitor"
+			if offline && !hasPassword {
+				msg = "Master is offline and no Master Password was configured on this key. Open AMURAN Master on PC or Android so this Student PC connects, then retry Uninstall."
+			} else {
+				msg = "Master permission required to uninstall AMURAN Monitor"
+			}
 		}
 		return fmt.Errorf(msg)
 	}
@@ -139,7 +144,7 @@ func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) erro
 		}
 		return fmt.Errorf("invalid or missing Master Password; uninstall refused")
 	}
-	return fmt.Errorf("student protection active; start AMURAN Student Agent and obtain Master approval first")
+	return fmt.Errorf("student protection active (no Master Password configured on this key); start AMURAN Student Agent and obtain live Master approval from PC or Android")
 }
 
 func launchUninstallGUI(selfExe, installDir, role string) error {
@@ -202,7 +207,7 @@ func main() {
 		fmt.Println("  [*] Checking Master permission guard...")
 		if err := verifyMasterPermission(*agentURL, *cfgPath, *password, *quiet); err != nil {
 			fmt.Printf("\n  [BLOCKED] Uninstall refused: %v\n", err)
-			if !*quiet {
+			if !*quiet && !*noConfirm {
 				win32.ShowTextMessage("AMURAN Monitor — Uninstall Blocked", "Master permission is required to uninstall AMURAN Monitor.\n\nDetails: "+err.Error())
 			}
 			os.Exit(2)

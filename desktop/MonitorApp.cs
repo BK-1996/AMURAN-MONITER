@@ -109,6 +109,26 @@ namespace AmuranDesktop
                     { "action", "start" }
                 });
             }));
+            Button qualityBtn = null;
+            Action<string, string> applyQuality = async (qMode, qLabel) =>
+            {
+                if (qualityBtn != null) NativeUI.SetButtonContent(qualityBtn, Icons.Eye, "Quality: " + qLabel, Theme.Text);
+                await _api.PostJson("/api/feature", new Dictionary<string, object>
+                {
+                    { "agent_ids", new object[] { _agentId } },
+                    { "feature_uid", _controlMode ? "ca00ad68-1709-4abe-85e2-48dff6ccf8a2" : "a18e545b-1321-4d4e-ac34-adc421c6e9c8" },
+                    { "action", "start" },
+                    { "arguments", new Dictionary<string, object> { { "quality_mode", qMode } } }
+                });
+            };
+            qualityBtn = MasterConsoleWindow.MakeDropdownButton(Icons.Eye, "Quality: Auto", "normal", new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("Auto (Adaptive)", () => applyQuality("auto", "Auto")),
+                new KeyValuePair<string, Action>("High (HD)", () => applyQuality("high", "High")),
+                new KeyValuePair<string, Action>("Medium (480p)", () => applyQuality("medium", "Med")),
+                new KeyValuePair<string, Action>("Low (Slow Network)", () => applyQuality("low", "Low"))
+            });
+            hdrRow.Children.Add(qualityBtn);
             hdrRow.Children.Add(NativeUI.MakeButton(Icons.Monitor, "Fullscreen", "normal", (s, e) => ToggleFullscreen()));
             hdrRow.Children.Add(NativeUI.MakeButton(Icons.Close, "Close", "danger", (s, e) => Close()));
             hdr.Child = hdrRow;

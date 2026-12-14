@@ -255,6 +255,7 @@ type masterSession struct {
 	SendSeq     uint64
 	RecvSeq     uint64
 	HighFPS     bool
+	QualityMode string
 	Conn        *ws.Conn
 }
 
@@ -747,10 +748,17 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				// Flow-control window: keep max 2 frames in flight so Tailscale/4G TCP never bufferbloats
 				if anyHighFPS && atomic.LoadInt32(&supportsAck) == 1 && atomic.LoadInt32(&inFlight) >= 2 {
 					blockedAt := atomic.LoadInt64(&ackBlockedSinceMs)
+					maxLvl := 3
+					if isTailscalePeer || mode != "lan" {
+						maxLvl = 4
+					}
 					if blockedAt == 0 {
 						atomic.StoreInt64(&ackBlockedSinceMs, nowMs)
-					} else if (nowMs-blockedAt) > 120 && adaptiveLevel < 3 {
+					} else if (nowMs-blockedAt) > 100 && adaptiveLevel < maxLvl {
 						adaptiveLevel++
+						if (nowMs-blockedAt) > 220 && adaptiveLevel < maxLvl {
+							adaptiveLevel++
+						}
 						fastStreak = 0
 						atomic.StoreInt64(&ackBlockedSinceMs, nowMs)
 					}
@@ -758,32 +766,53 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				}
 				atomic.StoreInt64(&ackBlockedSinceMs, 0)
 
+				qualityMode := "auto"
+				for _, s := range targets {
+					if s.HighFPS && s.QualityMode != "" {
+						qualityMode = s.QualityMode
+						if qualityMode == "low" {
+							break
+						}
+					}
+				}
+
 				interval := 500 * time.Millisecond
 				quality := 48
 				maxW := 720
 				if anyHighFPS {
-					if mode == "lan" && !isTailscalePeer {
-						switch adaptiveLevel {
-						case 0:
-							interval, quality, maxW = 33*time.Millisecond, 62, 1280
-						case 1:
-							interval, quality, maxW = 40*time.Millisecond, 55, 1024
-						case 2:
-							interval, quality, maxW = 55*time.Millisecond, 48, 854
-						default:
-							interval, quality, maxW = 80*time.Millisecond, 42, 720
-						}
-					} else {
-						// Tailscale (Direct/DERP) & WAN Relay smooth YouTube/TV pacing profile
-						switch adaptiveLevel {
-						case 0:
-							interval, quality, maxW = 33*time.Millisecond, 50, 960
-						case 1:
-							interval, quality, maxW = 42*time.Millisecond, 44, 854
-						case 2:
-							interval, quality, maxW = 58*time.Millisecond, 38, 720
-						default:
-							interval, quality, maxW = 90*time.Millisecond, 34, 640
+					switch qualityMode {
+					case "high":
+						interval, quality, maxW = 33*time.Millisecond, 64, 1280
+					case "medium":
+						interval, quality, maxW = 42*time.Millisecond, 46, 854
+					case "low":
+						interval, quality, maxW = 55*time.Millisecond, 30, 560
+					default:
+						if mode == "lan" && !isTailscalePeer {
+							switch adaptiveLevel {
+							case 0:
+								interval, quality, maxW = 33*time.Millisecond, 65, 1280
+							case 1:
+								interval, quality, maxW = 38*time.Millisecond, 56, 1024
+							case 2:
+								interval, quality, maxW = 48*time.Millisecond, 48, 854
+							default:
+								interval, quality, maxW = 70*time.Millisecond, 40, 720
+							}
+						} else {
+							// Tailscale (Direct/DERP) & WAN / Mobile smooth adaptive pacing profile
+							switch adaptiveLevel {
+							case 0:
+								interval, quality, maxW = 33*time.Millisecond, 56, 1080
+							case 1:
+								interval, quality, maxW = 38*time.Millisecond, 48, 854
+							case 2:
+								interval, quality, maxW = 48*time.Millisecond, 40, 720
+							case 3:
+								interval, quality, maxW = 60*time.Millisecond, 33, 576
+							default:
+								interval, quality, maxW = 85*time.Millisecond, 26, 480
+							}
 						}
 					}
 				}
@@ -812,16 +841,31 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 						}
 						sendDur := time.Since(sendT0)
 						ackRtt := atomic.LoadInt64(&lastAckLatencyMs)
-						congested := sendDur > 110*time.Millisecond || (isTailscalePeer && ackRtt > 170) || (!isTailscalePeer && mode != "lan" && ackRtt > 220) || len(jpegBytes) > 160*1024
-						if congested {
-							fastStreak = 0
-							if adaptiveLevel < 3 {
-								adaptiveLevel++
+						if qualityMode == "auto" {
+							maxLvl := 3
+							if isTailscalePeer || mode != "lan" {
+								maxLvl = 4
 							}
-						} else if sendDur < 45*time.Millisecond && ackRtt < 80 && len(jpegBytes) < 75*1024 {
-							fastStreak++
-							if fastStreak >= 8 && adaptiveLevel > 0 {
-								adaptiveLevel--
+							severelyCongested := sendDur > 160*time.Millisecond || ackRtt > 260 || (atomic.LoadInt32(&inFlight) >= 2 && ackRtt > 180)
+							congested := sendDur > 100*time.Millisecond || (isTailscalePeer && ackRtt > 150) || (!isTailscalePeer && mode != "lan" && ackRtt > 190) || len(jpegBytes) > 150*1024
+							if severelyCongested {
+								fastStreak = 0
+								adaptiveLevel += 2
+								if adaptiveLevel > maxLvl {
+									adaptiveLevel = maxLvl
+								}
+							} else if congested {
+								fastStreak = 0
+								if adaptiveLevel < maxLvl {
+									adaptiveLevel++
+								}
+							} else if ackRtt > 0 && ackRtt < 75 && sendDur < 35*time.Millisecond && len(jpegBytes) < 75*1024 {
+								fastStreak++
+								if fastStreak >= 10 && adaptiveLevel > 0 {
+									adaptiveLevel--
+									fastStreak = 0
+								}
+							} else {
 								fastStreak = 0
 							}
 						} else {
@@ -1066,7 +1110,7 @@ func (a *agentRuntime) resolvePermission(dec protocol.PermissionDecision) {
 	}
 }
 
-func (a *agentRuntime) requestMasterPermission(action, reason, password string) (approved bool, offline bool, via string, msg string) {
+func (a *agentRuntime) requestMasterPermission(action, reason, password string) (approved bool, offline bool, hasPassword bool, via string, msg string) {
 	a.mu.RLock()
 	hasKeys := len(a.authKeys) > 0
 	adminHash := a.cfg.AdminHashB64
@@ -1077,20 +1121,24 @@ func (a *agentRuntime) requestMasterPermission(action, reason, password string) 
 	}
 	a.mu.RUnlock()
 
-	if !hasKeys && adminHash == "" {
-		return true, false, "unmanaged", "no master keys configured"
+	hasPassword = adminHash != ""
+	if !hasKeys && !hasPassword {
+		return true, false, false, "unmanaged", "no master keys configured"
 	}
 
 	if password != "" {
-		if adminHash != "" && crypto.VerifyPassword(password, adminHash) {
+		if hasPassword && crypto.VerifyPassword(password, adminHash) {
 			a.gracefulMasterStop("authorized via master password (" + action + ")")
-			return true, false, "master_password", "Authorized via Master Password"
+			return true, false, true, "master_password", "Authorized via Master Password"
 		}
-		return false, len(targets) == 0, "", "Invalid Master Import/Admin password"
+		return false, len(targets) == 0, hasPassword, "", "Invalid Master Import/Admin password"
 	}
 
 	if len(targets) == 0 {
-		return false, true, "", "Master is offline. Enter the Master Password to authorize " + action
+		if !hasPassword {
+			return false, true, false, "", "Master is offline and no Master Password is set on this key. Connect your PC or Android Master app to approve " + action + "."
+		}
+		return false, true, true, "", "Master is offline. Enter the Master Password to authorize " + action
 	}
 
 	var rawID [8]byte
@@ -1130,15 +1178,15 @@ func (a *agentRuntime) requestMasterPermission(action, reason, password string) 
 				r = "Approved by connected Master"
 			}
 			a.gracefulMasterStop("approved by live Master (" + action + ")")
-			return true, false, "live_master", r
+			return true, false, hasPassword, "live_master", r
 		}
 		r := dec.Reason
 		if r == "" {
 			r = "Master denied request"
 		}
-		return false, false, "", r
+		return false, false, hasPassword, "", r
 	case <-time.After(45 * time.Second):
-		return false, false, "", "Timed out waiting 45s for Master approval"
+		return false, false, hasPassword, "", "Timed out waiting 45s for Master approval"
 	}
 }
 
@@ -1147,6 +1195,15 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 	case protocol.FeatureRemoteView, protocol.FeatureRemoteControl:
 		a.mu.Lock()
 		s.HighFPS = (cmd.Action == "start")
+		if cmd.Action == "start" && cmd.Arguments != nil {
+			if qm, ok := cmd.Arguments["quality_mode"].(string); ok {
+				qm = strings.ToLower(strings.TrimSpace(qm))
+				switch qm {
+				case "auto", "high", "medium", "low":
+					s.QualityMode = qm
+				}
+			}
+		}
 		a.mu.Unlock()
 
 	case protocol.FeatureScreenLock:
@@ -2239,12 +2296,13 @@ func main() {
 			if req.Action == "" {
 				req.Action = "uninstall"
 			}
-			approved, offline, via, msg := rt.requestMasterPermission(req.Action, req.Reason, req.Password)
+			approved, offline, hasPassword, via, msg := rt.requestMasterPermission(req.Action, req.Reason, req.Password)
 			w.Header().Set("Content-Type", "application/json")
 			resp := map[string]interface{}{
-				"approved": approved,
-				"offline":  offline,
-				"via":      via,
+				"approved":     approved,
+				"offline":      offline,
+				"has_password": hasPassword,
+				"via":          via,
 			}
 			if approved {
 				resp["message"] = msg
