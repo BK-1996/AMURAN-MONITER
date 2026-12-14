@@ -99,11 +99,13 @@ public final class AmuranMasterClient {
         String sessionId;
         SecretKeySpec aesKey;
         AtomicLong sendSeq = new AtomicLong(0);
+        long establishedAt = System.currentTimeMillis();
     }
 
     private final String masterId;
     private final Observer observer;
     private final ExecutorService ioExec = Executors.newCachedThreadPool();
+    private final ExecutorService featureExec = Executors.newSingleThreadExecutor();
 
     private AmuranCrypto.MasterBundle identity;
     private PrivateKey rsaPriv;
@@ -119,6 +121,8 @@ public final class AmuranMasterClient {
 
     private SimpleWsClient relayConn;
     private final Map<String, SimpleWsClient> lanConns = new ConcurrentHashMap<>();
+    private final Map<String, SimpleWsClient> connsByAgent = new ConcurrentHashMap<>();
+    private final Map<String, Integer> directHosts = new ConcurrentHashMap<>();
     private final Map<String, AgentState> agents = new ConcurrentHashMap<>();
     private final Map<String, PendingAuth> pendingByChallenge = new ConcurrentHashMap<>();
     private final Map<String, E2EESession> sessionsByAgent = new ConcurrentHashMap<>();
@@ -126,6 +130,7 @@ public final class AmuranMasterClient {
     private final Map<String, Boolean> dismissedIds = new ConcurrentHashMap<>();
     private final Map<String, Boolean> dismissedIps = new ConcurrentHashMap<>();
     private final Map<String, Long> seenPermissionIds = new ConcurrentHashMap<>();
+    private volatile boolean directLoopRunning = false;
 
     public static boolean isNonLoopbackIp(String ip) {
         if (ip == null) return false;
@@ -244,6 +249,17 @@ public final class AmuranMasterClient {
                         public void onClose(SimpleWsClient c, String reason) {
                             if (relayConn == c) relayConn = null;
                             relayConnected = false;
+                            for (Map.Entry<String, SimpleWsClient> e : new ArrayList<>(connsByAgent.entrySet())) {
+                                if (e.getValue() == c) {
+                                    connsByAgent.remove(e.getKey(), c);
+                                    sessionsByAgent.remove(e.getKey());
+                                    AgentState st = agents.get(e.getKey());
+                                    if (st != null && "relay".equals(st.connectionMode)) {
+                                        st.online = false;
+                                        st.e2eeActive = false;
+                                    }
+                                }
+                            }
                             if (observer != null) observer.onRelayStatusChanged(false, reason);
                             synchronized (lock) { lock.notifyAll(); }
                         }
@@ -417,20 +433,55 @@ public final class AmuranMasterClient {
         return new String(baos.toByteArray(), StandardCharsets.UTF_8);
     }
 
+    public void startDirectReconnectLoop() {
+        if (directLoopRunning) return;
+        directLoopRunning = true;
+        Thread t = new Thread(() -> {
+            while (directLoopRunning) {
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+                if (rsaPriv == null) continue;
+                for (Map.Entry<String, Integer> entry : new ArrayList<>(directHosts.entrySet())) {
+                    String h = entry.getKey();
+                    int p = entry.getValue() != null ? entry.getValue() : 12100;
+                    if (!isNonLoopbackIp(h) || dismissedIps.containsKey(h)) continue;
+                    SimpleWsClient byHost = lanConns.get(h + ":" + p);
+                    if (byHost != null && byHost.isOpen()) continue;
+                    AgentState st = findAgentByIp(h);
+                    if (st != null && st.online && st.e2eeActive) {
+                        SimpleWsClient cur = connsByAgent.get(st.id);
+                        if (cur != null && cur.isOpen()) continue;
+                    }
+                    connectLanAgent("", h, p);
+                }
+            }
+        }, "AmuranDirectReconnect");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public void connectLanAgent(String agentIdHint, String host, int port) {
         if (host == null || host.trim().isEmpty()) return;
         String cleanHost = host.trim();
         dismissedIps.remove(cleanHost);
         if (agentIdHint != null && !agentIdHint.isEmpty()) dismissedIds.remove(agentIdHint);
         int p = port > 0 ? port : 12100;
+        if (isNonLoopbackIp(cleanHost)) {
+            directHosts.put(cleanHost, p);
+            startDirectReconnectLoop();
+        }
 
         // If already connected to a Student PC with the same non-loopback IP, ignore duplicate dial and reuse existing PC
         if (isNonLoopbackIp(cleanHost)) {
             AgentState existingByIp = findAgentByIp(cleanHost);
             if (existingByIp != null && existingByIp.online) {
+                SimpleWsClient cByAct = connsByAgent.get(existingByIp.id);
                 SimpleWsClient cById = lanConns.get(existingByIp.id);
                 SimpleWsClient cByHost = lanConns.get(cleanHost + ":" + p);
-                if ((cById != null && cById.isOpen()) || (cByHost != null && cByHost.isOpen()) || existingByIp.e2eeActive) {
+                if ((cByAct != null && cByAct.isOpen()) || (cById != null && cById.isOpen()) || (cByHost != null && cByHost.isOpen())) {
                     return;
                 }
             }
@@ -449,8 +500,8 @@ public final class AmuranMasterClient {
                         lanConns.put(key, client);
                         try {
                             String aidTarget = agentIdHint != null ? agentIdHint : "";
-                            if (aidTarget.isEmpty() || !sessionsByAgent.containsKey(aidTarget)) {
-                                if (!aidTarget.isEmpty()) lastAuthAttemptAt.put(aidTarget, System.currentTimeMillis());
+                            if (!aidTarget.isEmpty() && !sessionsByAgent.containsKey(aidTarget)) {
+                                lastAuthAttemptAt.put(aidTarget, System.currentTimeMillis());
                                 sendEnvelope(client, "auth_request", aidTarget, "", null);
                             }
                         } catch (Exception ignored) {}
@@ -464,13 +515,38 @@ public final class AmuranMasterClient {
                     @Override
                     public void onClose(SimpleWsClient client, String reason) {
                         lanConns.remove(key, client);
-                        if (agentIdHint != null && agents.containsKey(agentIdHint)) {
-                            AgentState st = agents.get(agentIdHint);
-                            if (st != null && "lan".equals(st.connectionMode)) {
-                                st.online = false;
-                                if (observer != null) observer.onAgentsChanged();
+                        for (Map.Entry<String, SimpleWsClient> ce : new ArrayList<>(lanConns.entrySet())) {
+                            if (ce.getValue() == client) {
+                                lanConns.remove(ce.getKey(), client);
                             }
                         }
+                        List<String> affected = new ArrayList<>();
+                        if (agentIdHint != null && !agentIdHint.isEmpty()) affected.add(agentIdHint);
+                        for (Map.Entry<String, SimpleWsClient> ae : new ArrayList<>(connsByAgent.entrySet())) {
+                            if (ae.getValue() == client) {
+                                if (!affected.contains(ae.getKey())) affected.add(ae.getKey());
+                                connsByAgent.remove(ae.getKey(), client);
+                            }
+                        }
+                        for (String aid : affected) {
+                            sessionsByAgent.remove(aid);
+                            lastAuthAttemptAt.remove(aid);
+                            AgentState st = agents.get(aid);
+                            if (st != null) {
+                                SimpleWsClient rc = relayConn;
+                                if (rc != null && rc.isOpen() && rsaPriv != null) {
+                                    st.connectionMode = "relay";
+                                    st.e2eeActive = false;
+                                    try {
+                                        sendEnvelope(rc, "auth_request", aid, getEffectiveRoomId(), null);
+                                    } catch (Exception ignored) {}
+                                } else {
+                                    st.online = false;
+                                    st.e2eeActive = false;
+                                }
+                            }
+                        }
+                        if (!affected.isEmpty() && observer != null) observer.onAgentsChanged();
                     }
                 });
                 c.connect(3500);
@@ -565,17 +641,28 @@ public final class AmuranMasterClient {
         }
         dismissedIds.put(agentId, Boolean.TRUE);
         if (removed != null) {
-            if (isNonLoopbackIp(removed.localIp)) dismissedIps.put(removed.localIp, Boolean.TRUE);
-            if (isNonLoopbackIp(removed.tailscaleIp)) dismissedIps.put(removed.tailscaleIp, Boolean.TRUE);
+            if (isNonLoopbackIp(removed.localIp)) {
+                dismissedIps.put(removed.localIp, Boolean.TRUE);
+                directHosts.remove(removed.localIp);
+            }
+            if (isNonLoopbackIp(removed.tailscaleIp)) {
+                dismissedIps.put(removed.tailscaleIp, Boolean.TRUE);
+                directHosts.remove(removed.tailscaleIp);
+            }
         }
         agents.remove(agentId);
         sessionsByAgent.remove(agentId);
+        connsByAgent.remove(agentId);
         lastAuthAttemptAt.remove(agentId);
         SimpleWsClient byId = lanConns.remove(agentId);
         if (byId != null) ioExec.execute(() -> byId.close("removed"));
         if (removed != null && !removed.localIp.isEmpty()) {
             SimpleWsClient byHost = lanConns.remove(removed.localIp + ":12100");
             if (byHost != null && byHost != byId) ioExec.execute(() -> byHost.close("removed"));
+        }
+        if (removed != null && !removed.tailscaleIp.isEmpty()) {
+            SimpleWsClient byTs = lanConns.remove(removed.tailscaleIp + ":12100");
+            if (byTs != null && byTs != byId) ioExec.execute(() -> byTs.close("removed"));
         }
         if (observer != null) observer.onAgentsChanged();
     }
@@ -605,7 +692,7 @@ public final class AmuranMasterClient {
                 && !FEATURE_UNPAIR_MASTER.equals(featureUid)) {
             return; // Enforce View-Only + Stop/Approve/Unpair Agent contract (zero remote control)
         }
-        ioExec.execute(() -> sendViewOnlyFeatureNow(agentId, featureUid, action, arguments));
+        featureExec.execute(() -> sendViewOnlyFeatureNow(agentId, featureUid, action, arguments));
     }
 
     private void sendViewOnlyFeatureNow(String agentId, String featureUid, String action) {
@@ -641,22 +728,35 @@ public final class AmuranMasterClient {
 
     public void shutdown() {
         running = false;
+        directLoopRunning = false;
         SimpleWsClient rc = relayConn;
         if (rc != null) rc.close("shutdown");
         for (SimpleWsClient c : lanConns.values()) c.close("shutdown");
         lanConns.clear();
+        connsByAgent.clear();
+        featureExec.shutdownNow();
         ioExec.shutdownNow();
     }
 
     private SimpleWsClient pickConnForAgent(String agentId) {
+        SimpleWsClient direct = connsByAgent.get(agentId);
+        if (direct != null && direct.isOpen()) return direct;
         SimpleWsClient lan = lanConns.get(agentId);
         if (lan != null && lan.isOpen()) return lan;
         AgentState st = agents.get(agentId);
-        if (st != null && !st.localIp.isEmpty()) {
-            SimpleWsClient byHost = lanConns.get(st.localIp + ":12100");
-            if (byHost != null && byHost.isOpen()) return byHost;
+        if (st != null) {
+            if (!st.localIp.isEmpty()) {
+                SimpleWsClient byHost = lanConns.get(st.localIp + ":12100");
+                if (byHost != null && byHost.isOpen()) return byHost;
+            }
+            if (!st.tailscaleIp.isEmpty()) {
+                SimpleWsClient byTs = lanConns.get(st.tailscaleIp + ":12100");
+                if (byTs != null && byTs.isOpen()) return byTs;
+            }
         }
-        return relayConn;
+        SimpleWsClient rc = relayConn;
+        if (rc != null && rc.isOpen()) return rc;
+        return null;
     }
 
     private void handleIncomingEnvelope(SimpleWsClient conn, String rawJson, String mode) {
@@ -715,7 +815,7 @@ public final class AmuranMasterClient {
                     st.keyName = MiniJson.str(payload, "key_name");
                     st.appVersion = MiniJson.str(payload, "app_version");
                     st.online = MiniJson.bool(payload, "online", true);
-                    st.e2eeActive = MiniJson.bool(payload, "e2ee_active", false);
+                    st.e2eeActive = sessionsByAgent.containsKey(aid);
                     st.monitoringPaused = MiniJson.bool(payload, "monitoring_paused", false);
                     if (st.monitoringPaused) {
                         st.latestJpeg = null;
@@ -723,15 +823,30 @@ public final class AmuranMasterClient {
                     st.screenWidth = MiniJson.numInt(payload, "screen_width", st.screenWidth);
                     st.screenHeight = MiniJson.numInt(payload, "screen_height", st.screenHeight);
                     if ("lan".equals(mode)) lanConns.put(aid, conn);
+                    SimpleWsClient curConn = connsByAgent.get(aid);
+                    boolean curOpen = (curConn != null && curConn.isOpen());
+                    boolean isFreshRegister = "register".equals(type);
+                    boolean switchedConn = (conn != curConn) && ("lan".equals(mode) || !curOpen || isFreshRegister);
+                    if (switchedConn) {
+                        connsByAgent.put(aid, conn);
+                        if (curConn != null) {
+                            sessionsByAgent.remove(aid);
+                            lastAuthAttemptAt.remove(aid);
+                        }
+                    } else if (!curOpen) {
+                        connsByAgent.put(aid, conn);
+                    }
                     if (observer != null) observer.onAgentsChanged();
 
                     E2EESession sess = sessionsByAgent.get(aid);
                     if (sess == null && rsaPriv != null) {
                         long now = System.currentTimeMillis();
                         Long lastTry = lastAuthAttemptAt.get(aid);
-                        if (lastTry == null || (now - lastTry) > 3500) {
+                        if (switchedConn || lastTry == null || (now - lastTry) > 3500) {
                             lastAuthAttemptAt.put(aid, now);
-                            sendEnvelope(conn, "auth_request", aid, getEffectiveRoomId(), null);
+                            SimpleWsClient authConn = connsByAgent.get(aid);
+                            if (authConn == null || !authConn.isOpen()) authConn = conn;
+                            sendEnvelope(authConn, "auth_request", aid, getEffectiveRoomId(), null);
                         }
                     }
                     break;
@@ -749,6 +864,11 @@ public final class AmuranMasterClient {
                 }
                 case "auth_challenge": {
                     if (payload == null || rsaPriv == null || identity == null) return;
+                    E2EESession existingSess = sessionsByAgent.get(from);
+                    if (existingSess != null && connsByAgent.get(from) == conn && conn != null && conn.isOpen()
+                            && (System.currentTimeMillis() - existingSess.establishedAt) < 1500) {
+                        return;
+                    }
                     String cid = MiniJson.str(payload, "challenge_id");
                     String chB64 = MiniJson.str(payload, "challenge");
                     String agentEcdh = MiniJson.str(payload, "agent_ecdh_pub");
@@ -789,7 +909,12 @@ public final class AmuranMasterClient {
                     E2EESession sess = new E2EESession();
                     sess.sessionId = MiniJson.str(payload, "session_id");
                     sess.aesKey = AmuranCrypto.deriveAesGcmKey(pa.ecdhPair.getPrivate(), pa.agentEcdhPub, pa.challenge);
+                    sess.establishedAt = System.currentTimeMillis();
                     sessionsByAgent.put(from, sess);
+                    if (conn != null && conn.isOpen()) {
+                        connsByAgent.put(from, conn);
+                        if ("lan".equals(mode)) lanConns.put(from, conn);
+                    }
                     AgentState st = agents.computeIfAbsent(from, k -> new AgentState());
                     st.id = from;
                     st.e2eeActive = true;
@@ -807,10 +932,23 @@ public final class AmuranMasterClient {
                     if (payload == null) return;
                     E2EESession sess = sessionsByAgent.get(from);
                     if (sess == null || sess.aesKey == null) return;
+                    String pktSid = MiniJson.str(payload, "session_id");
+                    if (!pktSid.isEmpty() && !pktSid.equals(sess.sessionId)) {
+                        return;
+                    }
                     String innerType = MiniJson.str(payload, "inner_type");
                     long seq = MiniJson.numLong(payload, "seq", 0);
                     String ctB64 = MiniJson.str(payload, "ciphertext_b64");
-                    byte[] plain = AmuranCrypto.openMessage(sess.aesKey, AmuranCrypto.DIR_AGENT_TO_MASTER, seq, ctB64);
+                    byte[] plain;
+                    try {
+                        plain = AmuranCrypto.openMessage(sess.aesKey, AmuranCrypto.DIR_AGENT_TO_MASTER, seq, ctB64);
+                    } catch (Exception decErr) {
+                        sessionsByAgent.remove(from, sess);
+                        if (rsaPriv != null && conn != null && conn.isOpen()) {
+                            sendEnvelope(conn, "auth_request", from, getEffectiveRoomId(), null);
+                        }
+                        return;
+                    }
                     if ("frame".equals(innerType) || "screenshot".equals(innerType)) {
                         AgentState st = agents.computeIfAbsent(from, k -> new AgentState());
                         if (st.monitoringPaused) break;
@@ -828,7 +966,7 @@ public final class AmuranMasterClient {
                             final String ackTarget = from;
                             final long ackTs = frameTs;
                             final SimpleWsClient ackConn = conn;
-                            ioExec.execute(() -> {
+                            featureExec.execute(() -> {
                                 try {
                                     Map<String, Object> ackP = new LinkedHashMap<>();
                                     ackP.put("ts", ackTs);

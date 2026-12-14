@@ -256,6 +256,7 @@ type masterSession struct {
 	RecvSeq     uint64
 	HighFPS     bool
 	QualityMode string
+	QualityRev  uint64
 	Conn        *ws.Conn
 }
 
@@ -700,6 +701,7 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 		var lastSentAt time.Time
 		adaptiveLevel := 0
 		fastStreak := 0
+		lastQualityRev := uint64(0)
 
 		for {
 			select {
@@ -723,15 +725,27 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				a.mu.RLock()
 				var targets []*masterSession
 				anyHighFPS := false
+				qualityRev := uint64(0)
 				for _, s := range a.sessions {
 					if s.Conn == conn {
 						targets = append(targets, s)
+						qualityRev += s.QualityRev
 						if s.HighFPS {
 							anyHighFPS = true
 						}
 					}
 				}
 				a.mu.RUnlock()
+
+				if qualityRev != lastQualityRev {
+					lastQualityRev = qualityRev
+					lastHash = 0
+					lastFrame = time.Time{}
+					adaptiveLevel = 0
+					fastStreak = 0
+					atomic.StoreInt32(&inFlight, 0)
+					atomic.StoreInt64(&ackBlockedSinceMs, 0)
+				}
 
 				if len(targets) == 0 || a.isPrivacyPaused() {
 					lastHash = 0
@@ -782,11 +796,15 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 				if anyHighFPS {
 					switch qualityMode {
 					case "high":
-						interval, quality, maxW = 33*time.Millisecond, 64, 1280
+						if mode == "lan" && !isTailscalePeer {
+							interval, quality, maxW = 33*time.Millisecond, 62, 1280
+						} else {
+							interval, quality, maxW = 45*time.Millisecond, 56, 1152
+						}
 					case "medium":
-						interval, quality, maxW = 42*time.Millisecond, 46, 854
+						interval, quality, maxW = 42*time.Millisecond, 45, 854
 					case "low":
-						interval, quality, maxW = 55*time.Millisecond, 30, 560
+						interval, quality, maxW = 55*time.Millisecond, 28, 520
 					default:
 						if mode == "lan" && !isTailscalePeer {
 							switch adaptiveLevel {
@@ -837,7 +855,9 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 						}
 						sendT0 := time.Now()
 						for _, s := range targets {
-							a.sendEncrypted(s, "frame", frameJSON)
+							if err := a.sendEncrypted(s, "frame", frameJSON); err != nil {
+								return
+							}
 						}
 						sendDur := time.Since(sendT0)
 						ackRtt := atomic.LoadInt64(&lastAckLatencyMs)
@@ -1013,9 +1033,18 @@ func (a *agentRuntime) handleConn(conn *ws.Conn, mode string) {
 			a.mu.Lock()
 			sess, ok := a.sessions[pkt.SessionID]
 			if !ok || sess.Conn != conn {
+				hasLiveOnConn := false
+				for _, ls := range a.sessions {
+					if ls.MasterID == env.From && ls.Conn == conn {
+						hasLiveOnConn = true
+						break
+					}
+				}
 				a.mu.Unlock()
-				// Session unknown or expired on Agent: trigger fresh challenge so Master auto-recovers
-				sendChallenge(env.From)
+				// Trigger fresh challenge ONLY if Master has no active session on this connection
+				if !hasLiveOnConn {
+					sendChallenge(env.From)
+				}
 				continue
 			}
 			if pkt.Seq <= sess.RecvSeq {
@@ -1071,14 +1100,14 @@ func (a *agentRuntime) broadcastDemoFrame(df *protocol.DemoFrame) {
 	a.demoMu.Unlock()
 }
 
-func (a *agentRuntime) sendEncrypted(s *masterSession, innerType string, plaintext []byte) {
+func (a *agentRuntime) sendEncrypted(s *masterSession, innerType string, plaintext []byte) error {
 	a.mu.Lock()
 	s.SendSeq++
 	seq := s.SendSeq
 	a.mu.Unlock()
 	ct, err := crypto.SealMessage(s.AEAD, 2, seq, plaintext)
 	if err != nil {
-		return
+		return err
 	}
 	b, _ := protocol.MakeEnvelope("encrypted", a.cfg.AgentID, s.MasterID, a.roomID(), protocol.EncryptedPacket{
 		SessionID:     s.SessionID,
@@ -1086,7 +1115,7 @@ func (a *agentRuntime) sendEncrypted(s *masterSession, innerType string, plainte
 		InnerType:     innerType,
 		CiphertextB64: ct,
 	})
-	_ = s.Conn.WriteText(b)
+	return s.Conn.WriteText(b)
 }
 
 var blockedUploadExts = map[string]bool{
@@ -1110,7 +1139,7 @@ func (a *agentRuntime) resolvePermission(dec protocol.PermissionDecision) {
 	}
 }
 
-func (a *agentRuntime) requestMasterPermission(action, reason, password string) (approved bool, offline bool, hasPassword bool, via string, msg string) {
+func (a *agentRuntime) requestMasterPermission(action, reason, password string) (approved bool, offline bool, hasPassword bool, allowPasswordFallback bool, via string, msg string) {
 	a.mu.RLock()
 	hasKeys := len(a.authKeys) > 0
 	adminHash := a.cfg.AdminHashB64
@@ -1123,22 +1152,22 @@ func (a *agentRuntime) requestMasterPermission(action, reason, password string) 
 
 	hasPassword = adminHash != ""
 	if !hasKeys && !hasPassword {
-		return true, false, false, "unmanaged", "no master keys configured"
+		return true, false, false, false, "unmanaged", "no master keys configured"
 	}
 
 	if password != "" {
 		if hasPassword && crypto.VerifyPassword(password, adminHash) {
 			a.gracefulMasterStop("authorized via master password (" + action + ")")
-			return true, false, true, "master_password", "Authorized via Master Password"
+			return true, false, true, true, "master_password", "Authorized via Master Password"
 		}
-		return false, len(targets) == 0, hasPassword, "", "Invalid Master Import/Admin password"
+		return false, len(targets) == 0, hasPassword, hasPassword, "", "Invalid Master Import/Admin password"
 	}
 
 	if len(targets) == 0 {
 		if !hasPassword {
-			return false, true, false, "", "Master is offline and no Master Password is set on this key. Connect your PC or Android Master app to approve " + action + "."
+			return false, true, false, false, "", "Master is offline and no Master Password is set on this key. Connect your PC or Android Master app to approve " + action + "."
 		}
-		return false, true, true, "", "Master is offline. Enter the Master Password to authorize " + action
+		return false, true, true, true, "", "Master is offline. Enter the Master Password to authorize " + action
 	}
 
 	var rawID [8]byte
@@ -1166,8 +1195,17 @@ func (a *agentRuntime) requestMasterPermission(action, reason, password string) 
 		a.permMu.Unlock()
 	}()
 
+	sentCount := 0
 	for _, s := range targets {
-		a.sendEncrypted(s, "permission_request", reqPayload)
+		if err := a.sendEncrypted(s, "permission_request", reqPayload); err == nil {
+			sentCount++
+		}
+	}
+	if sentCount == 0 {
+		if !hasPassword {
+			return false, true, false, false, "", "Master connection lost and no Master Password is set on this key. Reconnect your PC or Android Master app to approve " + action + "."
+		}
+		return false, true, true, true, "", "Master is unreachable. Enter the Master Password to authorize " + action
 	}
 
 	select {
@@ -1178,15 +1216,15 @@ func (a *agentRuntime) requestMasterPermission(action, reason, password string) 
 				r = "Approved by connected Master"
 			}
 			a.gracefulMasterStop("approved by live Master (" + action + ")")
-			return true, false, hasPassword, "live_master", r
+			return true, false, hasPassword, hasPassword, "live_master", r
 		}
 		r := dec.Reason
 		if r == "" {
 			r = "Master denied request"
 		}
-		return false, false, hasPassword, "", r
+		return false, false, hasPassword, false, "", r
 	case <-time.After(45 * time.Second):
-		return false, false, hasPassword, "", "Timed out waiting 45s for Master approval"
+		return false, false, hasPassword, hasPassword, "", "Timed out waiting 45s for Master approval"
 	}
 }
 
@@ -1204,6 +1242,7 @@ func (a *agentRuntime) executeFeature(s *masterSession, cmd protocol.FeatureComm
 				}
 			}
 		}
+		s.QualityRev++
 		a.mu.Unlock()
 
 	case protocol.FeatureScreenLock:
@@ -2296,13 +2335,14 @@ func main() {
 			if req.Action == "" {
 				req.Action = "uninstall"
 			}
-			approved, offline, hasPassword, via, msg := rt.requestMasterPermission(req.Action, req.Reason, req.Password)
+			approved, offline, hasPassword, allowFallback, via, msg := rt.requestMasterPermission(req.Action, req.Reason, req.Password)
 			w.Header().Set("Content-Type", "application/json")
 			resp := map[string]interface{}{
-				"approved":     approved,
-				"offline":      offline,
-				"has_password": hasPassword,
-				"via":          via,
+				"approved":                approved,
+				"offline":                 offline,
+				"has_password":            hasPassword,
+				"allow_password_fallback": allowFallback,
+				"via":                     via,
 			}
 			if approved {
 				resp["message"] = msg

@@ -4,6 +4,8 @@
     <!-- Normal install-time permissions only. Zero runtime permission prompts. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:allowBackup="false"
@@ -31,6 +33,14 @@
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:theme="@style/AmuranFullscreenTheme" />
+
+        <service
+            android:name=".AmuranMasterService"
+            android:exported="false" />
+
+        <receiver
+            android:name=".PermissionActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -694,7 +694,7 @@ $cancel.Text = 'Cancel'
 $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
 $f.CancelButton = $cancel
 $f.Controls.Add($cancel)
-$f.Add_Shown({ $tb.Select() })
+$f.Add_Shown({ $f.Activate(); $tb.Select() })
 if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($tb.Text) }`
 	cmd := HiddenCmd("powershell", "-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", script)
 	cmd.Env = append(os.Environ(), "AMURAN_DLG_TITLE="+title, "AMURAN_DLG_PROMPT="+promptText)

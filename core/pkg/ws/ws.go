@@ -246,9 +246,14 @@ func (c *Conn) writeFrameLocked(opcode byte, payload []byte) error {
 		copy(out, hdr)
 		copy(out[len(hdr):], payload)
 	}
-	_ = c.netConn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+	_ = c.netConn.SetWriteDeadline(time.Now().Add(8 * time.Second))
 	_, err := c.netConn.Write(out)
 	_ = c.netConn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		// Force close on partial write/timeout so frame boundaries never desynchronize
+		c.closed = true
+		_ = c.netConn.Close()
+	}
 	return err
 }
 

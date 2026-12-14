@@ -61,7 +61,7 @@ public final class SimpleWsClient {
             ssl.startHandshake();
             s = ssl;
         }
-        s.setSoTimeout(10000);
+        s.setSoTimeout(15000);
         this.socket = s;
         this.in = new BufferedInputStream(s.getInputStream(), 65536);
         this.out = s.getOutputStream();
@@ -169,6 +169,9 @@ public final class SimpleWsClient {
                 byte[] mask = null;
                 if (masked) {
                     mask = readExact(4);
+                }
+                if (len < 0 || len > 16L * 1024L * 1024L) {
+                    throw new IOException("WebSocket frame too large: " + len);
                 }
                 byte[] payload = readExact((int) len);
                 if (mask != null) {

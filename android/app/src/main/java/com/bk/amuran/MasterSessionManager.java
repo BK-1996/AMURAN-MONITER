@@ -47,6 +47,7 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
     private String lastError = "";
     private Activity activePermActivity = null;
     private final List<AmuranMasterClient.PermissionRequestItem> pendingPermissions = new ArrayList<>();
+    private final Map<String, AlertDialog> activePermDialogs = new LinkedHashMap<>();
 
     private MasterSessionManager(Context ctx) {
         this.appCtx = ctx.getApplicationContext();
@@ -174,9 +175,31 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
 
     private void enqueuePermissionRequest(AmuranMasterClient.PermissionRequestItem item) {
         if (item == null) return;
+        AmuranMasterService.postPermissionNotification(
+                appCtx, item.agentId, item.requestId, item.hostname, item.username, item.action);
         mainHandler.post(() -> {
             pendingPermissions.add(item);
             drainPendingPermissions();
+        });
+    }
+
+    public void resolvePermissionDecision(String agentId, String requestId, boolean approved) {
+        client.respondPermission(
+                agentId,
+                requestId,
+                approved,
+                approved ? "Approved by Android Master" : "Denied by Android Master");
+        AmuranMasterService.cancelPermissionNotification(appCtx, requestId);
+        mainHandler.post(() -> {
+            for (int i = pendingPermissions.size() - 1; i >= 0; i--) {
+                if (requestId.equals(pendingPermissions.get(i).requestId)) {
+                    pendingPermissions.remove(i);
+                }
+            }
+            AlertDialog dlg = activePermDialogs.remove(requestId);
+            if (dlg != null && dlg.isShowing()) {
+                try { dlg.dismiss(); } catch (Exception ignored) {}
+            }
         });
     }
 
@@ -195,20 +218,23 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
         String action = (req.action != null && !req.action.isEmpty()) ? req.action.toUpperCase() : "UNINSTALL";
         String reason = (req.reason != null && !req.reason.isEmpty()) ? req.reason : "Student requested approval";
 
-        new AlertDialog.Builder(act)
+        AlertDialog dlg = new AlertDialog.Builder(act)
                 .setTitle("Master Permission Required")
                 .setMessage("Computer: " + host + "\nUser: " + user + "\nRequested Action: " + action
                         + "\nReason: " + reason + "\n\nApprove this request?")
                 .setCancelable(false)
                 .setPositiveButton("Approve " + action, (d, w) -> {
-                    client.respondPermission(req.agentId, req.requestId, true, "Approved by Android Master");
+                    resolvePermissionDecision(req.agentId, req.requestId, true);
                     Toast.makeText(act, "Approved " + action + " for " + host, Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Deny", (d, w) -> {
-                    client.respondPermission(req.agentId, req.requestId, false, "Denied by Android Master");
+                    resolvePermissionDecision(req.agentId, req.requestId, false);
                     Toast.makeText(act, "Denied " + action + " for " + host, Toast.LENGTH_SHORT).show();
                 })
-                .show();
+                .create();
+        activePermDialogs.put(req.requestId, dlg);
+        dlg.setOnDismissListener(d -> activePermDialogs.remove(req.requestId));
+        dlg.show();
     }
 
     private void restoreSavedConfig() {
@@ -275,6 +301,7 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
         }
 
         if (!privPem.isEmpty()) {
+            AmuranMasterService.ensureStarted(appCtx);
             client.startRelayLoop();
             reconnectKnownLanHosts();
         }
@@ -319,6 +346,7 @@ public final class MasterSessionManager implements AmuranMasterClient.Observer {
                 .putString("location", b.location)
                 .apply();
         saveIdentityBackupFile(b, effRelay);
+        AmuranMasterService.ensureStarted(appCtx);
         client.configureTransport(effRelay, b.roomId, b.roomSecret);
         client.startRelayLoop();
     }

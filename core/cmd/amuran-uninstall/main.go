@@ -50,11 +50,11 @@ func defaultAgentConfigPath() string {
 	return filepath.Join(home, ".amuran-monitor", "agent-config.json")
 }
 
-func requestAgentPermission(agentURL, password string) (approved, offline, hasPassword bool, via, msg string, reachable bool) {
+func requestAgentPermission(agentURL, password string) (approved, offline, hasPassword, allowFallback bool, via, msg string, reachable bool) {
 	healthClient := &http.Client{Timeout: 1500 * time.Millisecond}
 	hr, err := healthClient.Get(strings.TrimRight(agentURL, "/") + "/health")
 	if err != nil {
-		return false, true, false, "", err.Error(), false
+		return false, true, false, false, "", err.Error(), false
 	}
 	var h struct {
 		AuthorizedCount int `json:"authorized_count"`
@@ -62,7 +62,7 @@ func requestAgentPermission(agentURL, password string) (approved, offline, hasPa
 	_ = json.NewDecoder(hr.Body).Decode(&h)
 	_ = hr.Body.Close()
 	if h.AuthorizedCount == 0 {
-		return true, false, false, "unmanaged", "no master keys configured", true
+		return true, false, false, false, "unmanaged", "no master keys configured", true
 	}
 
 	reqBody, _ := json.Marshal(map[string]string{
@@ -70,39 +70,43 @@ func requestAgentPermission(agentURL, password string) (approved, offline, hasPa
 		"password": password,
 		"reason":   "Student launched AMURAN Uninstaller",
 	})
-	permClient := &http.Client{Timeout: 55 * time.Second}
+	permClient := &http.Client{Timeout: 60 * time.Second}
 	pr, err := permClient.Post(strings.TrimRight(agentURL, "/")+"/request-permission", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
-		return false, true, false, "", err.Error(), false
+		return false, true, false, false, "", err.Error(), false
 	}
 	defer pr.Body.Close()
 	var res struct {
-		Approved    bool   `json:"approved"`
-		Offline     bool   `json:"offline"`
-		HasPassword bool   `json:"has_password"`
-		Via         string `json:"via"`
-		Message     string `json:"message"`
-		Error       string `json:"error"`
+		Approved              bool   `json:"approved"`
+		Offline               bool   `json:"offline"`
+		HasPassword           bool   `json:"has_password"`
+		AllowPasswordFallback bool   `json:"allow_password_fallback"`
+		Via                   string `json:"via"`
+		Message               string `json:"message"`
+		Error                 string `json:"error"`
 	}
 	_ = json.NewDecoder(pr.Body).Decode(&res)
 	if res.Approved {
-		return true, false, res.HasPassword, res.Via, res.Message, true
+		return true, false, res.HasPassword, res.AllowPasswordFallback, res.Via, res.Message, true
 	}
-	return false, res.Offline, res.HasPassword, res.Via, res.Error, true
+	return false, res.Offline, res.HasPassword, res.AllowPasswordFallback, res.Via, res.Error, true
 }
 
 func verifyMasterPermission(agentURL, cfgFile, password string, quiet bool) error {
-	approved, offline, hasPassword, via, msg, reachable := requestAgentPermission(agentURL, password)
+	approved, offline, hasPassword, allowFallback, via, msg, reachable := requestAgentPermission(agentURL, password)
 	if reachable {
 		if approved {
 			fmt.Printf("  [+] Master permission granted (%s): %s\n", via, msg)
 			return nil
 		}
-		if offline && hasPassword && password == "" && !quiet {
-			entered := win32.PromptPassword("AMURAN Monitor — Master Permission Required",
-				"Master is offline. Enter the Master Password to authorize uninstall:")
+		if hasPassword && (offline || allowFallback) && password == "" && !quiet {
+			promptMsg := "Master is offline. Enter the Master Password to authorize uninstall:"
+			if !offline {
+				promptMsg = "Master did not respond in time. Enter the Master Password to authorize uninstall:"
+			}
+			entered := win32.PromptPassword("AMURAN Monitor — Master Permission Required", promptMsg)
 			if entered != "" {
-				approved2, _, _, via2, msg2, _ := requestAgentPermission(agentURL, entered)
+				approved2, _, _, _, via2, msg2, _ := requestAgentPermission(agentURL, entered)
 				if approved2 {
 					fmt.Printf("  [+] Master permission granted (%s): %s\n", via2, msg2)
 					return nil

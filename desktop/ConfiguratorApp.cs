@@ -493,7 +493,7 @@ namespace AmuranDesktop
                 new KeyValuePair<string, string>("auto", "Any Network (WAN + LAN + Tailscale)"),
                 new KeyValuePair<string, string>("lan_only", "LAN Only")
             );
-            row2.Children.Add(LabeledField("Import & Uninstall Password (recommended)", pwHost));
+            row2.Children.Add(LabeledField("Import & Uninstall Password (optional)", pwHost));
             row2.Children.Add(LabeledField("File Format", _docFormat));
             row2.Children.Add(LabeledField("Transport Policy", _docTransport));
             row2.Children.Add(LabeledField("Network Mode", _docNetworkMode));

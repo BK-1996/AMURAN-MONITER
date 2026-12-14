@@ -9,9 +9,9 @@ android {
     defaultConfig {
         applicationId "com.bk.amuran"
         minSdk 26
-        targetSdk 34
-        versionCode 311
-        versionName "3.1.1"
+        targetSdk 32
+        versionCode 312
+        versionName "3.1.2"
     }
 
     signingConfigs {
